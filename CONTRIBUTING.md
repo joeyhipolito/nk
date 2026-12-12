@@ -1,65 +1,38 @@
-# Contributing to Nanika
+# Contributing
 
-Use GitHub issues in this repository for public bug reports and feature proposals.
-Include the command, expected and actual behavior, relevant output, commit, OS,
-and toolchain version. Remove credentials and personal runtime data from reports.
+Thanks for looking. This is a small project with one maintainer, so these rules are short.
 
-Discuss a new component before implementing it. Keep pull requests focused and
-explain the problem, resulting behavior, and validation performed.
+## Before you write code
 
-## Repository layout
+Open an issue first for anything bigger than a small fix. Say what you want to change and why. That
+saves you work if the change does not fit.
 
-- `skills/orchestrator-rs/`: Rust execution pilot and foundation crates; see its README for scoped checks.
-- `skills/orchestrator/`: Go mission CLI.
-- `skills/decomposer/`: mission planning guidance; its `go.mod` has no Go packages.
-- `shared/sdk/`: Go library for the Claude Code CLI.
-- `plugins/`: separately built plugins; consult each `plugin.json` and module manifest.
-- `personas/`: role and style guidance.
-- `docs/`: standards and protocol references.
+Security problems do not go in issues. See `SECURITY.md`.
 
-Keep the full checkout when building: the orchestrator's `go.mod` replaces the
-SDK and Nen modules with relative paths inside this repository.
+## Build and test
 
-## Local checks
+The code is a Rust workspace at the root of the repository, one crate for each job. Build and test one crate at a
+time:
 
-From the repository root, with Go 1.25.4 or newer:
-
-```bash
-GOWORK=off make build-orchestrator
-(cd skills/orchestrator && GOWORK=off go test ./...)
-(cd shared/sdk && GOWORK=off go vet ./...)
-(cd shared/sdk && GOWORK=off go test -race -count=1 -timeout=2m ./...)
+```sh
+cargo test -p nk-cli
+cargo clippy -p nk-cli --all-targets -- -D warnings
 ```
 
-The broad orchestrator suite has known baseline failures; report the exact
-failures and compare against your base commit. Do not describe a partial check
-as a passing full suite. The dedicated SDK workflow runs on Linux and macOS;
-the older all-skills workflow still references retired module paths.
+Do not build the whole workspace in one command. It is slow and uses a lot of memory. The tests use
+fake agent programs and spend nothing. Run the tests and clippy for every crate you touched.
 
-SDK live-provider tests require both `-tags=integration` and
-`RUN_CLAUDE_INTEGRATION=1`. They invoke an authenticated Claude CLI and may incur
-usage. Ordinary SDK tests use fixtures. See [SDK documentation](shared/sdk/README.md).
+## Rules for code
 
-Use `gofmt` for Go changes and run the relevant module's tests. For Rust or
-frontend plugins, use their own Cargo/npm configuration. Root `make build` and
-`make setup` still reference the absent legacy dashboard; use targeted builds.
+- No `unwrap`, `expect` or `panic!` outside tests. Return `nk_core::Fault`.
+- Write a doc comment in plain words on every public item.
+- Name tests for what they prove, and make sure a new test fails without your change.
+- `nk-core` holds the shared types and is changed rarely. Ask before you change it.
+- Keep it small. Do not add settings or features nobody asked for.
 
-## Adding skills and plugins
+## Sending a change
 
-A knowledge skill can be Markdown-only. A CLI plugin normally has a `plugin.json`,
-source and build configuration, and `skills/SKILL.md` explaining its commands.
-Follow the [skill standard](docs/SKILL-STANDARD.md) and
-[plugin protocol](docs/PLUGIN-PROTOCOL.md), checking actual neighboring code where
-older examples differ. Add a configuration/health check when appropriate.
+Send a pull request with a short description: what changed, why, and which tests you ran. One change
+for each pull request. I may ask for changes, or say no. A no is not a judgment of your work.
 
-Some tracked `.claude/skills` links are unresolved in the public checkout.
-Verify each new link from a fresh clone; do not point to a personal checkout or
-assume an installed private skill exists. The curated [AGENTS.md](AGENTS.md)
-contains usable public references. Preview routing-index generation before
-allowing it to rewrite contributor-maintained guidance.
-
-## Review
-
-Keep user-visible CLI changes documented, include a migration path for breaking
-flags, and distinguish tested behavior from experimental support. Never commit
-provider credentials, local databases, session transcripts, or generated binaries.
+By sending a change you agree that it is released under the MIT licence in `LICENSE`.
