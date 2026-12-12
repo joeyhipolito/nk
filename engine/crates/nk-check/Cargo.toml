@@ -1,0 +1,20 @@
+[package]
+name = "nk-check"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nk-core.workspace = true
+nk-proc.workspace = true
+# The room: every check waits for it before its command starts (see `ProcessChecker::with_room`).
+nk-room = { path = "../nk-room" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

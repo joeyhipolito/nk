@@ -1,0 +1,27 @@
+[package]
+name = "nk-remote"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nk-core.workspace = true
+# Every call to the tool is started owned and ended with what it started (see src/tool.rs), and the machine's lock is `HeldLock`.
+nk-proc.workspace = true
+# `RemoteChecker` holds a `ProcessChecker` for every check that runs on this Mac.
+nk-check.workspace = true
+# The scanner that says which words of a command are programs (rule 3 does not look at those), and the room a test holds while a check runs on the machine.
+nk-room = { path = "../nk-room" }
+# The workspace's git is asked the way `nk-git` asks it: pinned to the git folder recorded when the workspace was made, with `core.fsmonitor` off.
+nk-git = { path = "../nk-git" }
+serde.workspace = true
+serde_json.workspace = true
+# `O_NOFOLLOW`, to read a file to be sent without following a link that was put in its place.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

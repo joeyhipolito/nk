@@ -1,0 +1,21 @@
+[package]
+name = "nk-room"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nk-core.workspace = true
+# `HeldLock`: the lock that is held for as long as its holder lives (see src/lib.rs).
+nk-proc.workspace = true
+# `O_NOFOLLOW` and `O_NONBLOCK` for opening the settings file (see src/settings.rs).
+libc = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

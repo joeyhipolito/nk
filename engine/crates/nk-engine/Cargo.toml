@@ -1,0 +1,25 @@
+[package]
+name = "nk-engine"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nk-core.workspace = true
+# The follow-up mission is written with `render_mission`, and a finding is made safe for a phase line.
+nk-spec.workspace = true
+# Ending what an engine that died left running (`end_owned`, see `leftover.rs`).
+nk-proc.workspace = true
+# The notes a checker leaves about a wait for room on this Mac (`nk_room::take_wait_notes`, see `run/marks.rs`).
+nk-room = { path = "../nk-room" }
+# The workspace's own git is asked the way `nk-git` asks it (pinned to the recorded git folder), and the refusal of a changed pointer has one name in both crates.
+nk-git = { path = "../nk-git" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

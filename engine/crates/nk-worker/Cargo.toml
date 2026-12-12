@@ -1,0 +1,22 @@
+[package]
+name = "nk-worker"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nk-core.workspace = true
+nk-proc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Safe wrappers for `openat`, `mkdirat` and `renameat` with `O_NOFOLLOW`, so that nk's cache folders are made and written by file
+# descriptor and never through a path a worker can swap for a link. The workspace forbids
+# `unsafe`, and rustix is already in the lock file (tempfile uses it), so nothing new is downloaded.
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

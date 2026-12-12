@@ -1,0 +1,52 @@
+[package]
+name = "nk-cli"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "nk_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nk"
+path = "src/main.rs"
+
+[dependencies]
+nk-core.workspace = true
+nk-log.workspace = true
+nk-spec.workspace = true
+nk-worker.workspace = true
+nk-git.workspace = true
+nk-check.workspace = true
+nk-engine.workspace = true
+nk-nika.workspace = true
+nk-eval.workspace = true
+nk-stats.workspace = true
+nk-deliver.workspace = true
+nk-triage.workspace = true
+nk-jev.workspace = true
+nk-route.workspace = true
+# The programs `nk brief` starts (`sqlite3`, `date`) are started in a session of their own and
+# ended with everything they started when they are late.
+nk-proc.workspace = true
+# nk-plan and nk-serve are not listed in the workspace's shared dependencies, so they are named
+# by path here.
+nk-plan = { path = "../nk-plan" }
+nk-serve = { path = "../nk-serve" }
+# `nk room`, and the room every check of a run waits for (not in the workspace's list either).
+nk-room = { path = "../nk-room" }
+# Checks on another machine: off unless remote.json exists.
+nk-remote = { path = "../nk-remote" }
+serde.workspace = true
+serde_json.workspace = true
+# The empty folder a question with no repository is answered in (`nk serve`).
+tempfile.workspace = true
+# Ctrl-C handling, the one extra crate the brief allows.
+ctrlc = { version = "3.5", features = ["termination"] }
+
+[dev-dependencies]
+
+[lints]
+workspace = true

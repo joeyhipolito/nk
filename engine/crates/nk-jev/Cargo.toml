@@ -1,0 +1,18 @@
+[package]
+name = "nk-jev"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nk-core.workspace = true
+# Starts curl in a session of its own, so a stopped terminal cannot hang a request.
+nk-proc.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "nk-eval"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nk-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Needed at run time (not only in tests): every trial works in a throwaway folder.
+tempfile.workspace = true
+
+[lints]
+workspace = true

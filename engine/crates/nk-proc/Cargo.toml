@@ -1,0 +1,15 @@
+[package]
+name = "nk-proc"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"
+
+# This crate does not take the workspace's lints: it holds the engine's one `unsafe` block
+# (see src/lib.rs), which the workspace forbids everywhere else.
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

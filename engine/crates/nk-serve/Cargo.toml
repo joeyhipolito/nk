@@ -1,0 +1,29 @@
+[package]
+name = "nk-serve"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nk-core.workspace = true
+nk-nika.workspace = true
+# The lock that keeps one loop to one state file (`world.rs`).
+nk-proc.workspace = true
+nk-deliver.workspace = true
+# Read-only: what one of the engine's own questions is about (`nk_engine::question_about`), so that its answers can say what they do.
+nk-engine.workspace = true
+# Read-only: where a run would start and land, said in the plan (`start_point`).
+nk-git.workspace = true
+# Read-only: the Mac's memory pressure and free disk, read before a run starts beside another (`server/motion.rs`).
+nk-room = { path = "../nk-room" }
+nk-triage.workspace = true
+nk-plan = { path = "../nk-plan" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
