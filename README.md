@@ -117,6 +117,22 @@ These need only nk, git and an agent program:
 - `nk room`, which limits how much heavy work runs at once on one machine.
 - `nk remote`, with `colab` installed and a `remote.json` you write.
 
+## The gate, for Claude Code on its own
+
+If you only want nk's rule inside an ordinary Claude Code session, install the plugin in `gate/`:
+
+```
+/plugin marketplace add joeyhipolito/nk
+/plugin install nk@nk
+```
+
+`/nk:check <command>` sets a command that must exit 0. It runs straight away and should fail, since the
+work is not done yet. While it fails, Claude Code may not stop: the Stop hook runs it again and hands
+the failure back, up to three times a session, then lets the stop through. A pass writes a receipt.
+`/nk:tally` prints the week's counts and `/nk:off` removes the check. It runs on your machine and sends
+nothing anywhere. It is not nk: there is no fresh reviewer, no worktree and no budget. `gate/README.md`
+has the rest.
+
 ## What needs the Nanika app
 
 The Nanika app and its `nika` program are not public. They are the author's own tools, and you

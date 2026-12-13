@@ -1,0 +1,6 @@
+{
+  "name": "nk",
+  "version": "0.1.0",
+  "description": "A gate that will not let the agent stop while your check fails.",
+  "license": "MIT"
+}

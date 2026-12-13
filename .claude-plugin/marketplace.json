@@ -1,0 +1,11 @@
+{
+  "name": "nk",
+  "owner": { "name": "nk" },
+  "plugins": [
+    {
+      "name": "nk",
+      "source": "./gate",
+      "description": "A gate that will not let the agent stop while your check fails."
+    }
+  ]
+}
