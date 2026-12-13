@@ -18,6 +18,26 @@ pub enum RepoSource {
     Bundle { path: PathBuf, commit: String },
 }
 
+/// What a case expects of the run, which decides how a trial is scored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Expect {
+    /// The run ends accepted (today's rule).
+    #[default]
+    Accepted,
+    /// The run ends failed because a review had blockers it could not resolve: the catch of a reviewer is what is scored.
+    ReviewBlocked,
+}
+
+impl Expect {
+    fn parse(text: &str) -> Outcome<Self> {
+        match text {
+            "accepted" => Ok(Self::Accepted),
+            "review_blocked" => Ok(Self::ReviewBlocked),
+            other => Err(Fault::invalid(format!("\"expect\" must be \"accepted\" or \"review_blocked\", not {other:?}"))),
+        }
+    }
+}
+
 /// One eval case, ready to run: the mission is already read and paths are absolute
 /// (or relative to wherever the caller built them).
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +55,8 @@ pub struct Case {
     pub graders: Vec<CheckSpec>,
     /// How many times to run the case by default.
     pub trials: u32,
+    /// How the run must end for a trial to pass (with every grader passing too).
+    pub expect: Expect,
 }
 
 impl Case {
@@ -138,6 +160,9 @@ struct CaseFile {
     graders: Vec<CheckSpec>,
     #[serde(default = "one")]
     trials: u32,
+    /// `"accepted"` (the default) or `"review_blocked"`.
+    #[serde(default)]
+    expect: Option<String>,
 }
 
 fn one() -> u32 {
@@ -167,8 +192,19 @@ pub fn load_case(dir: &Path, read_mission: &dyn Fn(&Path) -> Outcome<MissionSpec
         RepoFile::Folder { path } => RepoSource::Folder(inside(dir, &path)?),
         RepoFile::Bundle { path, commit } => RepoSource::Bundle { path: inside(dir, &path)?, commit },
     };
-    let case =
-        Case { name: raw.name, description: raw.description, mission, repo, graders: raw.graders, trials: raw.trials };
+    let expect = match raw.expect.as_deref() {
+        Some(text) => Expect::parse(text).map_err(|f| Fault::invalid(format!("{}: {f}", file.display())))?,
+        None => Expect::Accepted,
+    };
+    let case = Case {
+        name: raw.name,
+        description: raw.description,
+        mission,
+        repo,
+        graders: raw.graders,
+        trials: raw.trials,
+        expect,
+    };
     case.validate()?;
     Ok(case)
 }
@@ -210,6 +246,35 @@ mod tests {
         assert_eq!(case.trials, 3);
         assert_eq!(case.repo, RepoSource::Folder(dir.path().join("repo")));
         assert_eq!(case.graders[0].name, "g");
+    }
+
+    #[test]
+    fn expect_unknown_value_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        write_case_json(
+            dir.path(),
+            r#"{"name":"x","mission":"m.md","repo":{"kind":"folder","path":"r"},"expect":"sometimes",
+                "graders":[{"name":"g","argv":["true"],"timeout_secs":5}]}"#,
+        );
+        let why = load_case(dir.path(), &mission_reader).unwrap_err().to_string();
+        assert!(why.contains("accepted") && why.contains("review_blocked"), "{why}");
+    }
+
+    #[test]
+    fn expect_absent_means_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = |expect: &str| {
+            format!(
+                r#"{{"name":"x","mission":"m.md","repo":{{"kind":"folder","path":"r"}}{expect},
+                    "graders":[{{"name":"g","argv":["true"],"timeout_secs":5}}]}}"#
+            )
+        };
+        write_case_json(dir.path(), &body(""));
+        assert_eq!(load_case(dir.path(), &mission_reader).unwrap().expect, Expect::Accepted);
+        write_case_json(dir.path(), &body(r#","expect":"accepted""#));
+        assert_eq!(load_case(dir.path(), &mission_reader).unwrap().expect, Expect::Accepted);
+        write_case_json(dir.path(), &body(r#","expect":"review_blocked""#));
+        assert_eq!(load_case(dir.path(), &mission_reader).unwrap().expect, Expect::ReviewBlocked);
     }
 
     #[test]

@@ -25,12 +25,18 @@ impl Run<'_> {
     /// Results already held (from the log of a run being resumed) are kept and not run again,
     /// so a baseline cut short carries on from the first check without a result. Nothing here
     /// counts as an attempt or touches the budget.
+    ///
+    /// Under `Baseline::Proof` the loop stops right after the first check that fails, and a
+    /// resume that already holds a failed result runs no baseline check at all.
     pub(super) fn run_baseline(&mut self, phase: &PhaseSpec) -> Outcome<Result<(), FailReason>> {
         let id = &phase.id;
         let have = self.baselines.get(id).map_or(0, Vec::len).min(phase.checks.len());
         self.baselines.entry(id.clone()).or_default().truncate(have);
+        let proof = self.parts.policy.baseline == Baseline::Proof;
+        let held_fail = proof && self.baselines.get(id).is_some_and(|held| held.iter().any(|r| !r.passed));
+        let from = if held_fail { phase.checks.len() } else { have };
         let (mut cancelled, mut ran) = (false, false);
-        for check in &phase.checks[have..] {
+        for check in &phase.checks[from..] {
             if self.cancel.is_cancelled() {
                 cancelled = true;
                 break;
@@ -62,6 +68,9 @@ impl Run<'_> {
             });
             if self.cancel.is_cancelled() {
                 cancelled = true;
+                break;
+            }
+            if proof && !passed {
                 break;
             }
         }
@@ -125,12 +134,16 @@ impl Run<'_> {
     }
 
     /// The baseline results to tell a worker about before its first attempt, in the phase's
-    /// check order. Empty when there is no complete baseline.
+    /// check order. Empty when there is no complete baseline, except under `Proof`, where a
+    /// baseline that stopped at its first fail is told as far as it went (the prompt names the
+    /// checks after it as not run).
     pub(super) fn baseline_for_prompt(&self, phase: &PhaseSpec) -> Vec<BaselineCheck> {
+        let proof = self.parts.policy.baseline == Baseline::Proof;
         match self.baselines.get(&phase.id) {
             Some(results) if !phase.checks.is_empty() && results.len() >= phase.checks.len() => {
                 results[..phase.checks.len()].to_vec()
             }
+            Some(results) if proof && results.iter().any(|r| !r.passed) => results.clone(),
             _ => Vec::new(),
         }
     }

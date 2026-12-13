@@ -26,8 +26,31 @@ impl Parser {
                 }
                 Ok(Command::RoomStatus { json })
             }
-            other => Err(format!("nk room takes `run` or `status`; got `{other}`")),
+            "usage" => self.room_usage(),
+            other => Err(format!("nk room takes `run`, `status` or `usage`; got `{other}`")),
         }
+    }
+
+    /// `nk room usage [--hours N] [--json]`: N is a whole number of hours from 1 to 2160 (24 when not given).
+    fn room_usage(&mut self) -> Result<Command, String> {
+        let (mut hours, mut json) = (24u64, false);
+        while let Some(token) = self.next_token() {
+            match token {
+                Token::Word(word) => return Err(format!("nk room usage takes no arguments; got `{word}`")),
+                Token::Flag(flag, _) if flag == "--json" => json = true,
+                Token::Flag(flag, inline) if flag == "--hours" => {
+                    let text = self.value(&flag, inline)?;
+                    hours = text
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|n| (1..=2160).contains(n))
+                        .ok_or_else(|| format!("--hours must be a whole number from 1 to 2160, not `{}`", text.trim()))?;
+                }
+                Token::Flag(flag, _) => return Err(format!("nk room usage: unknown flag {flag}")),
+            }
+        }
+        Ok(Command::RoomUsage { hours, json })
     }
 
     fn room_run(&mut self) -> Result<Command, String> {
@@ -113,6 +136,15 @@ mod tests {
         assert!(parse("room status now").is_err());
         assert!(parse("room").is_err());
         assert!(parse("room sleep").is_err());
+    }
+
+    #[test]
+    fn the_usage_takes_hours_from_1_to_2160_and_json() {
+        assert_eq!(command("room usage"), Command::RoomUsage { hours: 24, json: false });
+        assert_eq!(command("room usage --hours 2160 --json"), Command::RoomUsage { hours: 2160, json: true });
+        for line in ["room usage --hours 0", "room usage --hours 2161", "room usage --hours soon", "room usage now"] {
+            assert!(parse(line).is_err(), "{line}");
+        }
     }
 
     #[test]

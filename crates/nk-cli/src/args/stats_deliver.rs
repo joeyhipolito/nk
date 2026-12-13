@@ -215,7 +215,7 @@ impl Parser {
 
     /// The flags that settle how a run is guarded: `--sandbox on|off`, `--writable FOLDER`,
     /// `--readable PATH` and `--hide PATH` (the last three repeatable), `--baseline
-    /// off|record|require` and `--reviews read-only|run`. `Ok(false)` means `flag` is not one of
+    /// off|record|require|proof` and `--reviews read-only|run`. `Ok(false)` means `flag` is not one of
     /// them. (`--pass-env` is read by `Parser::other`, beside this.) A refused `--hide` never
     /// repeats what it was given.
     pub(super) fn sandbox_flag(&mut self, into: &mut SandboxFlags, flag: &str, inline: &Option<String>) -> Result<bool, String> {
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn a_bad_baseline_is_a_usage_error_and_other_commands_refuse_the_flag() {
-        assert!(parse("run m.md --baseline strict").unwrap_err().starts_with("--baseline must be off, record or require, not `strict`"));
+        assert!(parse("run m.md --baseline strict").unwrap_err().starts_with("--baseline must be off, record, require or proof, not `strict`"));
         assert!(parse("run m.md --baseline").unwrap_err().contains("--baseline needs a value"));
         for line in ["status r1 --baseline off", "doctor --baseline off", "plan x --baseline off", "stats --baseline off", "deliver r1 --merge --baseline off", "prune --baseline off"] {
             assert!(parse(line).unwrap_err().contains("unknown flag --baseline"), "{line}");

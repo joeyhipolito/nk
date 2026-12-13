@@ -99,6 +99,11 @@ pub enum Baseline {
     /// As `Record`, but a phase whose checks all pass before any work is done fails at once
     /// with `FailReason::NoEvidence` and no worker is started.
     Require,
+    /// As `Record`, but the checks run in the order the mission wrote them and the baseline
+    /// stops right after the first check that fails (a check that could not run counts as a
+    /// fail). The checks after it are not run before the work, and the worker is told so. When
+    /// every check passes, all of them have run and this is `Record`.
+    Proof,
 }
 
 /// What a reviewer may do in the workspace.

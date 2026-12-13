@@ -1336,6 +1336,7 @@ fn input(phase: &PhaseSpec) -> PromptInput<'_> {
         workdir: Path::new("/work/space"),
         baseline: &[],
         unevidenced: &[],
+        review_rules: None,
     }
 }
 
@@ -1459,4 +1460,32 @@ fn a_malformed_last_verdict_is_an_error_not_a_fallback_to_an_earlier_draft() {
     let text = "{\"blockers\": []} then {\"blockers\": [1, 2]}";
     let err = find_verdict_in_text(text).unwrap_err();
     assert!(err.contains("malformed"), "{err}");
+}
+
+#[test]
+fn review_rounds_zero_ends_at_first_blocked_review() {
+    let mut h = Harness::new();
+    h.policy.review_rounds = 0;
+    h.worker.script("review", vec![Step::verdict(BLOCKED)]);
+    let summary = h.run(&build_and_review());
+    assert_eq!(
+        summary.outcome,
+        RunOutcome::Failed { phase: Some("review".into()), why: review_blocked(&["missing tests"]) }
+    );
+    assert_eq!(h.worker.requests_for("build").len(), 1, "no rework");
+    assert_eq!(h.worker.requests_for("review").len(), 1, "no second review");
+}
+
+#[test]
+fn review_rounds_default_still_sends_back_twice() {
+    let h = Harness::new();
+    assert_eq!(h.policy.review_rounds, 2);
+    h.worker.script("review", vec![Step::verdict(BLOCKED), Step::verdict(BLOCKED), Step::verdict(BLOCKED)]);
+    let summary = h.run(&build_and_review());
+    assert_eq!(
+        summary.outcome,
+        RunOutcome::Failed { phase: Some("review".into()), why: review_blocked(&["missing tests"]) }
+    );
+    assert_eq!(h.worker.requests_for("build").len(), 3, "the first run plus two reworks");
+    assert_eq!(h.worker.requests_for("review").len(), 3);
 }

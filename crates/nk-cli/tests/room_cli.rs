@@ -301,3 +301,67 @@ fn room_cli_an_off_room_takes_no_slot_and_makes_no_file_and_says_so_once() {
     assert!(!Path::new(&world.path().join("room").join("slots")).exists(), "an off room makes no slot file");
     assert!(!Path::new(&world.path().join("room").join("tickets")).exists(), "and no ticket");
 }
+
+/// A ledger line the way `nk-room` writes it.
+fn ledger_line(name: &str, slot: u32, waited_ms: u64, start_ms: u64, end_ms: u64) -> String {
+    format!(r#"{{"name":"{name}","slot":{slot},"how":"granted","waited_ms":{waited_ms},"start_ms":{start_ms},"end_ms":{end_ms},"pid":1}}"#)
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+#[test]
+fn room_usage_reports_busy_share() {
+    let world = World::new();
+    let (room, vars) = room_of(&world);
+    let now = now_epoch_ms();
+    let min = 60_000;
+    // On one slot: lane-a holds from 50 to 40 minutes ago and from 45 to 30 minutes ago (they overlap, so the slot was busy for 20
+    // minutes); lane-b: 10 to 5 minutes ago, after waiting 6 minutes. Busy 25 minutes of 60.
+    let ledger = [
+        ledger_line("lane-a: one", 0, 1000, now - 50 * min, now - 40 * min),
+        ledger_line("lane-a: two", 0, 2000, now - 45 * min, now - 30 * min),
+        ledger_line("lane-b", 0, 6 * min, now - 10 * min, now - 5 * min),
+    ]
+    .join("\n");
+    fs::write(room.join("ledger.jsonl"), format!("{ledger}\n")).unwrap();
+    let ran = world.nk_env("claude-all", &as_pairs(&vars), &["room", "usage", "--hours", "1", "--json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let json: Value = serde_json::from_str(&ran.stdout).unwrap();
+    // 25 of 60 minutes is 41.666...%, one decimal: 41.7.
+    assert_eq!(json["busy_pct"].as_f64(), Some(41.7), "{json}");
+    assert_eq!((json["window_secs"].as_u64(), json["heavy_slots"].as_u64(), json["holds"].as_u64()), (Some(3600), Some(1), Some(3)));
+    assert_eq!((json["long_waits"].as_u64(), json["without_room"].as_u64(), json["skipped"].as_u64()), (Some(1), Some(0), Some(0)));
+    assert_eq!(json["waited_secs"].as_u64(), Some(363), "1 s + 2 s + 6 min");
+    // lane-a held 10 + 15 minutes, lane-b 5.
+    let top = &json["holders"][0];
+    assert_eq!((top["name"].as_str(), top["holds"].as_u64(), top["held_secs"].as_u64(), top["waited_secs"].as_u64()), (Some("lane-a"), Some(2), Some(1500), Some(3)), "{json}");
+    assert_eq!(json["holders"][1]["name"], "lane-b");
+    let text = world.nk_env("claude-all", &as_pairs(&vars), &["room", "usage", "--hours", "1"]);
+    assert_eq!(text.code, 0, "{}", text.stderr);
+    assert!(text.stdout.contains("busy: 41.7%") && text.stdout.contains("lane-a"), "{}", text.stdout);
+}
+
+#[test]
+fn room_usage_without_ledger_says_none() {
+    let world = World::new();
+    let (_, vars) = room_of(&world);
+    let ran = world.nk_env("claude-all", &as_pairs(&vars), &["room", "usage"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(ran.stdout.contains("no holds are recorded yet"), "{}", ran.stdout);
+}
+
+#[test]
+fn room_usage_skips_bad_lines() {
+    let world = World::new();
+    let (room, vars) = room_of(&world);
+    let now = now_epoch_ms();
+    fs::write(room.join("ledger.jsonl"), format!("this is not json\n{}\n", ledger_line("lane-a", 0, 0, now - 120_000, now - 60_000))).unwrap();
+    let ran = world.nk_env("claude-all", &as_pairs(&vars), &["room", "usage", "--json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let json: Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!((json["skipped"].as_u64(), json["holds"].as_u64()), (Some(1), Some(1)), "{json}");
+    let text = world.nk_env("claude-all", &as_pairs(&vars), &["room", "usage"]);
+    assert!(text.stdout.contains("skipped 1 unreadable lines"), "{}", text.stdout);
+}

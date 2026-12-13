@@ -150,6 +150,7 @@ fn input_for<'a>(phase: &'a PhaseSpec, base: &'a str) -> PromptInput<'a> {
         workdir: Path::new("/w"),
         baseline: &[],
         unevidenced: &[],
+        review_rules: None,
     }
 }
 

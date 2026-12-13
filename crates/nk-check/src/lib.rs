@@ -53,6 +53,11 @@ pub fn take_signal() -> Option<i32> {
 /// What a read wall gives for one check: the profile to start it under (if any) and the notes to write about it.
 type WallFor = (Option<String>, Vec<(nk_core::Level, String)>);
 
+/// The text a sandbox start prints when macOS refuses a sandbox inside a sandbox.
+const NESTED_SANDBOX_MARKER: &str = "sandbox_apply: Operation not permitted";
+/// The note for a failed check under a wall whose output has the marker.
+const NESTED_SANDBOX_NOTE: &str = "this check started a sandbox of its own (sandbox-exec), which macOS refuses inside nk's read wall. For an Xcode build give it the setting 'OTHER_SWIFT_FLAGS=$(inherited) -disable-sandbox', on the xcodebuild line or, when a script runs xcodebuild, through XCODE_XCCONFIG_FILE naming a file with that line; for swift build add --disable-sandbox.";
+
 /// How many characters of a check's output are kept in `CheckResult::output_tail`.
 pub const OUTPUT_TAIL_CHARS: usize = 4_000;
 
@@ -342,14 +347,17 @@ impl Checker for ProcessChecker {
 
         let exit_code = status.code();
         LAST_SIGNAL.with(|signal| signal.set(status.signal()));
+        let passed = exit_code == Some(0) && !timed_out;
+        let mut notes = wall_notes;
+        notes.extend(nested_sandbox_note(walled.is_some(), passed, output.saw_nested_sandbox_refusal()));
         Ok(CheckResult {
-            passed: exit_code == Some(0) && !timed_out,
+            passed,
             exit_code,
             duration_ms: elapsed_ms(began),
             timed_out,
             output_tail: output.tail(),
             place: None,
-            notes: wall_notes,
+            notes,
         })
     }
 }
@@ -491,9 +499,42 @@ impl Ring {
     }
 }
 
+/// The note for a check that started a sandbox of its own: only when it ran under a wall, did not pass, and printed the marker.
+fn nested_sandbox_note(walled: bool, passed: bool, marker_seen: bool) -> Option<(nk_core::Level, String)> {
+    (walled && !passed && marker_seen).then(|| (nk_core::Level::Warn, NESTED_SANDBOX_NOTE.to_string()))
+}
+
+/// Looks for [`NESTED_SANDBOX_MARKER`] in output read in chunks, keeping the last bytes of each chunk so a marker split across
+/// two reads is still found.
+#[derive(Default)]
+struct MarkerScan {
+    carry: Vec<u8>,
+    found: bool,
+}
+
+impl MarkerScan {
+    /// Takes the next chunk; true once the marker has been seen in all that was fed.
+    fn feed(&mut self, bytes: &[u8]) -> bool {
+        if self.found {
+            return true;
+        }
+        let marker = NESTED_SANDBOX_MARKER.as_bytes();
+        self.carry.extend_from_slice(bytes);
+        if self.carry.windows(marker.len()).any(|w| w == marker) {
+            self.found = true;
+            self.carry = Vec::new();
+        } else if self.carry.len() >= marker.len() {
+            let keep = marker.len() - 1;
+            self.carry.drain(..self.carry.len() - keep);
+        }
+        self.found
+    }
+}
+
 /// A background thread that drains the command's output into a [`Ring`].
 struct Output {
     ring: Arc<Mutex<Ring>>,
+    marker_seen: Arc<std::sync::atomic::AtomicBool>,
     finished: mpsc::Receiver<()>,
 }
 
@@ -502,19 +543,27 @@ impl Output {
         let ring = Arc::new(Mutex::new(Ring::default()));
         let (done, finished) = mpsc::channel();
         let shared = Arc::clone(&ring);
+        let marker_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::clone(&marker_seen);
         thread::spawn(move || {
             let mut chunk = [0u8; 8192];
+            let mut scan = MarkerScan::default();
             loop {
                 match reader.read(&mut chunk) {
                     Ok(0) => break,
-                    Ok(n) => shared.lock().unwrap_or_else(|p| p.into_inner()).push(&chunk[..n]),
+                    Ok(n) => {
+                        shared.lock().unwrap_or_else(|p| p.into_inner()).push(&chunk[..n]);
+                        if !seen.load(std::sync::atomic::Ordering::Relaxed) && scan.feed(&chunk[..n]) {
+                            seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
             }
             let _ = done.send(());
         });
-        Self { ring, finished }
+        Self { ring, marker_seen, finished }
     }
 
     /// Waits up to `limit` for the output to end. False means something still holds the pipe
@@ -524,6 +573,10 @@ impl Output {
             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => true,
             Err(mpsc::RecvTimeoutError::Timeout) => false,
         }
+    }
+
+    fn saw_nested_sandbox_refusal(&self) -> bool {
+        self.marker_seen.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn tail(&self) -> String {

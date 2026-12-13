@@ -31,7 +31,7 @@ mod run;
 mod testkit;
 mod tokens;
 
-pub use case::{Case, RepoSource, load_case};
+pub use case::{Case, Expect, RepoSource, load_case};
 pub use evidence::{Settings, Switches, TierModels, UNKNOWN};
 pub use report::{CaseChange, CaseReport, Comparison, OverallChange, Report, Stats, compare};
 pub use run::{CaseResult, GraderResult, TrialResult, run_case};

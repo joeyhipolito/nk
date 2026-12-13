@@ -456,6 +456,9 @@ pub(crate) fn engine_policy(options: &WireOptions, places: &Places) -> Policy {
     policy.review_access = options.sandbox.reviews;
     policy.cost = options.sandbox.cost.switches();
     policy.later_reviews = options.sandbox.later_reviews;
+    if let Some(rounds) = options.sandbox.review_rounds {
+        policy.review_rounds = rounds;
+    }
     policy
 }
 
@@ -940,6 +943,7 @@ mod tests {
             reviews: if on { ReviewAccess::MayRun } else { ReviewAccess::ReadOnly },
             cost: crate::cost::CostSettings::default(),
             later_reviews: nk_engine::LaterReviews::Fix,
+            review_rounds: None,
         }
     }
 

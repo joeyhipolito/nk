@@ -761,6 +761,7 @@ impl Run<'_> {
         let persona = phase.persona.as_deref().and_then(|name| (self.parts.personas)(name));
         let earlier = self.earlier_for(phase);
         let unevidenced = if phase.kind == PhaseKind::Review { self.unevidenced_dependencies(phase) } else { Vec::new() };
+        let review_rules = if phase.kind == PhaseKind::Review { crate::head::review_rules_at(&self.ws.path, &self.ws.base_commit) } else { None };
         let input = PromptInput {
             mission_title: &self.spec.title,
             phase,
@@ -772,6 +773,7 @@ impl Run<'_> {
             workdir: &self.ws.path,
             baseline,
             unevidenced: &unevidenced,
+            review_rules: review_rules.as_deref(),
         };
         let (access, phase_base, cost) = (self.parts.policy.review_access, self.phase_base(&phase.id), &self.parts.policy.cost);
         match later {
@@ -802,6 +804,7 @@ impl Run<'_> {
             workdir: &self.ws.path,
             baseline: &[],
             unevidenced: &[],
+            review_rules: None,
         };
         build_retry_prompt(&input, self.parts.policy.review_access, self.phase_base(&phase.id), &self.parts.policy.cost, failure)
     }

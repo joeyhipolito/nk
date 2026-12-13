@@ -37,6 +37,7 @@ mod plan;
 mod prune;
 mod remote;
 mod room;
+mod room_usage;
 mod in_motion;
 mod runs;
 mod cost;

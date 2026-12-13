@@ -28,6 +28,12 @@ pub(crate) enum Head {
 /// workspace has a record, with `core.fsmonitor` off, and never fetching a missing object. `None` when it could not be run (and
 /// when the workspace's pointer is not what was recorded: nothing is run then); `Some((success, stdout))` otherwise.
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<(bool, String)> {
+    let (ok, bytes) = git_bytes(dir, args)?;
+    Some((ok, String::from_utf8_lossy(&bytes).trim().to_string()))
+}
+
+/// [`git`] with stdout as the raw bytes, for a file whose content must be judged as it is.
+fn git_bytes(dir: &Path, args: &[&str]) -> Option<(bool, Vec<u8>)> {
     let pinned = nk_git::pinned_git_args(dir).ok()?;
     let out = Command::new("git")
         .current_dir(dir)
@@ -37,11 +43,28 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<(bool, String)> {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env(nk_git::GIT_ENV.0, nk_git::GIT_ENV.1)
+        // A replace ref could swap an object (the base commit's REVIEW.md) for another: never follow one.
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    Some((out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_string()))
+    Some((out.status.success(), out.stdout))
+}
+
+/// The repository's `REVIEW.md` as it is in `base_commit`, never in the working tree or on the work branch, so that what the work
+/// changed in it has no effect on its own review. `None` when there is no base commit, no such file, an empty one, a binary or non-UTF-8 one, or git could not answer.
+pub(crate) fn review_rules_at(dir: &Path, base_commit: &str) -> Option<String> {
+    if base_commit.is_empty() {
+        return None;
+    }
+    let spec = format!("{base_commit}:REVIEW.md");
+    let (true, bytes) = git_bytes(dir, &["show", &spec])? else { return None };
+    if bytes.contains(&0) {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?.trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
 }
 
 /// Compares the workspace at `dir` with `logged`, the head the log gives.

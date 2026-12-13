@@ -33,7 +33,7 @@ pub(crate) struct SandboxFlags {
     /// `--pass-env <NAME>`, repeatable: environment variables workers and checks inherit
     /// although the rules would drop them. Additive: it never replaces another source's names.
     pub pass_env: Vec<String>,
-    /// `--baseline off|record|require`.
+    /// `--baseline off|record|require|proof`.
     pub baseline: Option<Baseline>,
     /// `--reviews read-only|run`.
     pub reviews: Option<ReviewAccess>,
@@ -48,6 +48,8 @@ pub(crate) struct SandboxFlags {
     /// What the `nk serve` settings file's `"later_reviews"` says. Like the cost switches, the variable `NK_LATER_REVIEWS` is
     /// put over it: the order is flag, variable, settings file, default (`fix`).
     pub later_reviews_file: Option<LaterReviews>,
+    /// `--review-rounds N` (0 to 5): how many times a review may send work back. `NK_REVIEW_ROUNDS` fills the gap.
+    pub review_rounds: Option<u32>,
 }
 
 /// The settings in effect once the environment has been added.
@@ -71,6 +73,8 @@ pub(crate) struct SandboxSettings {
     /// How a review after a send-back is run: `Fix` unless `--later-reviews`, `NK_LATER_REVIEWS` or the settings
     /// file says `full`. (The engine's own default is `Full`; the commands set this.)
     pub later_reviews: LaterReviews,
+    /// How many send-backs a review may use: `None` leaves the engine's own default (2).
+    pub review_rounds: Option<u32>,
 }
 
 impl Default for SandboxSettings {
@@ -88,6 +92,7 @@ impl Default for SandboxSettings {
             reviews: ReviewAccess::MayRun,
             cost: CostSettings::default(),
             later_reviews: LaterReviews::Fix,
+            review_rounds: None,
         }
     }
 }
@@ -101,13 +106,14 @@ pub(crate) fn parse_mode(text: &str) -> Result<bool, String> {
     }
 }
 
-/// Reads `off`, `record` or `require` (in any case).
+/// Reads `off`, `record`, `require` or `proof` (in any case).
 pub(crate) fn parse_baseline(text: &str) -> Result<Baseline, String> {
     match text.trim().to_ascii_lowercase().as_str() {
         "off" => Ok(Baseline::Off),
         "record" => Ok(Baseline::Record),
         "require" => Ok(Baseline::Require),
-        other => Err(format!("must be off, record or require, not `{other}`")),
+        "proof" => Ok(Baseline::Proof),
+        other => Err(format!("must be off, record, require or proof, not `{other}`")),
     }
 }
 
@@ -123,6 +129,14 @@ pub(crate) fn parse_reviews(text: &str) -> Result<ReviewAccess, String> {
 /// Reads `fix` or `full` (in any case): how a review after a send-back is run.
 pub(crate) fn parse_later_reviews(text: &str) -> Result<LaterReviews, String> {
     LaterReviews::parse(text).ok_or_else(|| format!("must be fix or full, not `{}`", text.trim()))
+}
+
+/// Reads a number of send-backs, 0 to 5.
+pub(crate) fn parse_review_rounds(text: &str) -> Result<u32, String> {
+    match text.trim().parse::<u32>() {
+        Ok(n) if n <= 5 => Ok(n),
+        _ => Err(format!("must be a whole number from 0 to 5, not `{}`", text.trim())),
+    }
 }
 
 /// A list from a variable: folders separated by `:` (the separator `NK_SKILLS_DIRS` uses),
@@ -259,6 +273,7 @@ impl SandboxFlags {
             reviews,
             cost: self.cost.resolve(&self.cost_file, env)?,
             later_reviews: self.later_reviews_settled(env)?,
+            review_rounds: self.review_rounds_settled(env)?,
         })
     }
 
@@ -271,6 +286,18 @@ impl SandboxFlags {
         match env("NK_LATER_REVIEWS").filter(|v| !v.is_empty()) {
             Some(text) => parse_later_reviews(&text).map_err(|why| Fault::invalid(format!("NK_LATER_REVIEWS: {why}"))),
             None => Ok(self.later_reviews_file.unwrap_or(LaterReviews::Fix)),
+        }
+    }
+
+    /// How many send-backs a review may use: `--review-rounds`, else `NK_REVIEW_ROUNDS` (a blank one is not given; a bad one is
+    /// a `Fault::invalid` naming it, unless the flag already decided), else none (the engine's default).
+    pub(crate) fn review_rounds_settled(&self, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<u32>, Fault> {
+        if self.review_rounds.is_some() {
+            return Ok(self.review_rounds);
+        }
+        match env("NK_REVIEW_ROUNDS").filter(|v| !v.trim().is_empty()) {
+            Some(text) => parse_review_rounds(&text).map(Some).map_err(|why| Fault::invalid(format!("NK_REVIEW_ROUNDS: {why}"))),
+            None => Ok(None),
         }
     }
 
@@ -292,6 +319,7 @@ impl SandboxFlags {
             cost_file: self.cost_file.over(&lower.cost_file),
             later_reviews: self.later_reviews.or(lower.later_reviews),
             later_reviews_file: self.later_reviews_file.or(lower.later_reviews_file),
+            review_rounds: self.review_rounds.or(lower.review_rounds),
         }
     }
 }
@@ -422,7 +450,7 @@ mod tests {
 
     fn settings(on: bool, writable: &[&str], readable: &[&str]) -> SandboxSettings {
         let reviews = if on { ReviewAccess::MayRun } else { ReviewAccess::ReadOnly };
-        SandboxSettings { on, writable: paths(writable), readable: paths(readable), hide: Vec::new(), pass_env: Vec::new(), baseline: Baseline::default(), reviews, cost: CostSettings::default(), later_reviews: LaterReviews::Fix }
+        SandboxSettings { on, writable: paths(writable), readable: paths(readable), hide: Vec::new(), pass_env: Vec::new(), baseline: Baseline::default(), reviews, cost: CostSettings::default(), later_reviews: LaterReviews::Fix, review_rounds: None }
     }
 
     #[test]
@@ -447,9 +475,25 @@ mod tests {
         assert_eq!(parse_baseline("off"), Ok(Baseline::Off));
         assert_eq!(parse_baseline(" Record "), Ok(Baseline::Record));
         assert_eq!(parse_baseline("REQUIRE"), Ok(Baseline::Require));
-        assert!(parse_baseline("strict").unwrap_err().contains("must be off, record or require, not `strict`"));
+        assert!(parse_baseline("strict").unwrap_err().contains("must be off, record, require or proof, not `strict`"));
         assert!(parse_baseline("on").is_err());
         assert!(parse_baseline("").is_err());
+    }
+
+    #[test]
+    fn baseline_proof_is_accepted() {
+        // The flag and the serve setting both read their text through `parse_baseline`.
+        let flag = SandboxFlags { baseline: Some(parse_baseline("proof").unwrap()), ..SandboxFlags::default() };
+        assert_eq!(flag.resolve(&env_of(&[])).unwrap().baseline, Baseline::Proof);
+        let env = env_of(&[("NK_BASELINE", "proof")]);
+        assert_eq!(SandboxFlags::default().resolve(&env).unwrap().baseline, Baseline::Proof);
+        let setting = SandboxFlags { baseline: Some(parse_baseline(" Proof ").unwrap()), ..SandboxFlags::default() };
+        let settled = SandboxFlags::default().over(&setting).resolve(&env_of(&[("NK_BASELINE", "off")])).unwrap();
+        assert_eq!(settled.baseline, Baseline::Proof, "the file beat the variable");
+        let refused = parse_baseline("strict").unwrap_err();
+        assert!(refused.contains("must be off, record, require or proof, not `strict`"), "{refused}");
+        let bad = env_of(&[("NK_BASELINE", "strict")]);
+        assert!(SandboxFlags::default().resolve(&bad).is_err());
     }
 
     #[test]
@@ -491,7 +535,7 @@ mod tests {
         assert!(fault.message.starts_with("NK_SANDBOX: must be on or off"), "{fault}");
         let fault = SandboxFlags::default().resolve(&env_of(&[("NK_BASELINE", "strict")])).unwrap_err();
         assert_eq!(fault.kind, nk_core::FaultKind::Invalid);
-        assert!(fault.message.starts_with("NK_BASELINE: must be off, record or require"), "{fault}");
+        assert!(fault.message.starts_with("NK_BASELINE: must be off, record, require or proof"), "{fault}");
         let fault = SandboxFlags::default().resolve(&env_of(&[("NK_REVIEWS", "sometimes")])).unwrap_err();
         assert_eq!(fault.kind, nk_core::FaultKind::Invalid);
         assert!(fault.message.starts_with("NK_REVIEWS: must be read-only or run"), "{fault}");

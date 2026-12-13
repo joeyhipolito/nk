@@ -106,6 +106,7 @@ pub(crate) fn dispatch(command: Command, places: &Places) -> i32 {
         Command::EffortReport(args) => crate::effort::run_effort_report(&args, places),
         Command::RoomRun(args) => crate::room::run_room_run(&args),
         Command::RoomStatus { json } => crate::room::run_room_status(json),
+        Command::RoomUsage { hours, json } => crate::room_usage::run_room_usage(hours, json),
         Command::RemoteStatus => crate::remote::run_remote_status(),
         Command::RemoteStop => crate::remote::run_remote_stop(),
         Command::RemoteCheck(args) => crate::remote::run_remote_check(&args),
@@ -496,6 +497,7 @@ pub(crate) fn recorded_settings(options: &WireOptions, places: &Places) -> nk_ev
             nk_engine::Baseline::Off => "off",
             nk_engine::Baseline::Record => "record",
             nk_engine::Baseline::Require => "require",
+            nk_engine::Baseline::Proof => "proof",
         }
         .to_string(),
         sandbox: if options.sandbox.on { "on" } else { "off" }.to_string(),

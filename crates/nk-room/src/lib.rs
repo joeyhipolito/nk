@@ -30,6 +30,7 @@
 
 mod files;
 mod guard;
+mod ledger;
 mod light;
 mod settings;
 mod signals;
@@ -425,7 +426,8 @@ impl Room {
             let waited = began.elapsed();
             if at_limit {
                 let held_by = because.clone().unwrap_or_else(|| "nobody that could be found".to_string());
-                return Ok(Held { how: How::WithoutRoom { held_by }, waited, because, note_after: self.note_after, slot: None });
+                let ledger = Some(Ledgered { room: dir.to_path_buf(), name: who.name.clone(), pid: who.pid, start_ms: now_ms() });
+                return Ok(Held { how: How::WithoutRoom { held_by }, waited, because, note_after: self.note_after, slot: None, slot_index: None, ledger });
             }
             if last_report.is_none_or(|at| at.elapsed() >= self.report_every) {
                 last_report = Some(Instant::now());
@@ -439,7 +441,7 @@ impl Room {
     /// and the note says why.
     fn unusable(&self, why: &str) -> Held {
         let how = How::WithoutRoom { held_by: format!("the room could not be used: {why}") };
-        Held { how, waited: Duration::ZERO, because: None, note_after: self.note_after, slot: None }
+        Held { how, waited: Duration::ZERO, because: None, note_after: self.note_after, slot: None, slot_index: None, ledger: None }
     }
 
     /// The slot is the job's: it is written down who has it, from now, and watched.
@@ -450,6 +452,8 @@ impl Room {
         files::write_who(&path, &given);
         drop(ticket);
         let notice = self.notice.0.clone();
+        held.ledger = Some(Ledgered { room: dir.to_path_buf(), name: given.name.clone(), pid: given.pid, start_ms: given.at_ms });
+        held.slot_index = Some(index);
         held.slot = Some(SlotGuard::start(lock, path, given, self.watch_every, notice));
         held
     }
@@ -537,7 +541,7 @@ impl Room {
 
 /// A `Held` that has not got its slot guard yet, with the wait so far.
 fn how_long(began: Instant, because: Option<String>, how: How, note_after: Duration) -> Held {
-    Held { how, waited: began.elapsed(), because, note_after, slot: None }
+    Held { how, waited: began.elapsed(), because, note_after, slot: None, slot_index: None, ledger: None }
 }
 
 /// What a job got when it asked for room. It holds the slot until it is dropped.
@@ -549,6 +553,43 @@ pub struct Held {
     note_after: Duration,
     /// The slot's lock, and the thread that watches its file; dropping it gives the slot back.
     slot: Option<SlotGuard>,
+    /// The slot's number, for the ledger.
+    slot_index: Option<u32>,
+    /// What the ledger gets when this is dropped (`None` for a job that took nothing).
+    ledger: Option<Ledgered>,
+}
+
+/// What a `Held` knows for its line in the ledger.
+#[derive(Debug)]
+struct Ledgered {
+    room: PathBuf,
+    name: String,
+    pid: u32,
+    start_ms: u64,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let Some(l) = self.ledger.take() else { return };
+        let how = match &self.how {
+            How::Granted => "granted",
+            How::Despite { .. } => "despite",
+            How::WithoutRoom { .. } => "without_room",
+            How::PassedThrough | How::Off => return,
+        };
+        // The slot is given back first, so a waiter is not held up by the ledger.
+        drop(self.slot.take());
+        let entry = ledger::Entry {
+            name: l.name,
+            slot: self.slot_index,
+            how,
+            waited_ms: u64::try_from(self.waited.as_millis()).unwrap_or(u64::MAX),
+            start_ms: l.start_ms,
+            end_ms: now_ms().max(l.start_ms),
+            pid: l.pid,
+        };
+        ledger::append(&l.room, &entry);
+    }
 }
 
 /// How a job came by its room.
@@ -572,7 +613,7 @@ pub enum How {
 
 impl Held {
     fn plain(how: How, note_after: Duration) -> Held {
-        Held { how, waited: Duration::ZERO, because: None, note_after, slot: None }
+        Held { how, waited: Duration::ZERO, because: None, note_after, slot: None, slot_index: None, ledger: None }
     }
 
     /// How the job came by its room.

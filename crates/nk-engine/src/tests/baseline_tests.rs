@@ -717,3 +717,70 @@ fn a_resumed_phase_that_already_started_attempts_is_not_given_a_fresh_baseline()
     assert!(prompt.contains("interrupted"), "{prompt}");
     assert!(!prompt.contains("Where the checks stand now"), "only a phase's very first attempt is told: {prompt}");
 }
+
+// ---------------------------------------------------------------- proof
+
+/// How many scripted results the fake checker still holds for `check`.
+fn left_for(h: &Harness, check: &str) -> usize {
+    h.checker.script.lock().unwrap().get(check).map_or(0, |q| q.len())
+}
+
+#[test]
+fn proof_baseline_stops_at_first_failing_check() {
+    let h = with(Baseline::Proof);
+    h.checker.script("one", vec![Ok(passing()), Ok(passing())]);
+    h.checker.script("two", vec![Ok(failing("red")), Ok(passing())]);
+    // One result only: were the baseline to run `three`, the attempt's check would find the queue empty.
+    h.checker.script("three", vec![Ok(passing()), Ok(passing())]);
+    let spec = mission(vec![work_checked("build", &[], &["one", "two", "three"])]);
+    let summary = h.run(&spec);
+    assert_eq!(summary.outcome, RunOutcome::Accepted);
+    let seen: Vec<(String, bool)> = baseline_events(&h.events()).into_iter().map(|b| (b.check, b.passed)).collect();
+    assert_eq!(seen, [("one".to_string(), true), ("two".to_string(), false)]);
+    assert_eq!(left_for(&h, "three"), 1, "`three` ran once, after the work, and not before it");
+    let seq = h.seq();
+    let first_attempt = seq.iter().position(|l| l == "attempt_started:build").unwrap();
+    assert_eq!(seq.iter().take(first_attempt).filter(|l| l.starts_with("baseline_finished")).count(), 2, "{seq:?}");
+    assert_eq!(seq.iter().skip(first_attempt).filter(|l| l.starts_with("check_finished")).count(), 3, "{seq:?}");
+}
+
+#[test]
+fn proof_baseline_runs_all_when_all_pass() {
+    let h = with(Baseline::Proof);
+    let spec = mission(vec![work_checked("build", &[], &["one", "two", "three"])]);
+    let summary = h.run(&spec);
+    assert_eq!(summary.outcome, RunOutcome::Accepted);
+    assert_eq!(baseline_events(&h.events()).len(), 3);
+    let warnings: Vec<_> = notes(&h.events()).into_iter().filter(|(level, _)| *level == Level::Warn).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].1.contains("every one of its checks already passed before the work"), "{warnings:?}");
+}
+
+#[test]
+fn proof_baseline_resume_skips_when_a_fail_is_held() {
+    let spec = mission(vec![work_checked("build", &[], &["one", "two"])]);
+    let setup = |h: Harness| {
+        let mut h = h;
+        h.policy.baseline = Baseline::Proof;
+        h.checker.script("one", vec![Ok(failing("red")), Ok(passing())]);
+        h
+    };
+    let h = die_after(&spec, setup, "baseline_finished:build", 0);
+    let r = resume(&h);
+    assert_eq!(r.outcome(), RunOutcome::Accepted);
+    assert!(!labels(&r.new).iter().any(|l| l.starts_with("baseline_")), "{:?}", labels(&r.new));
+    let before_attempt = labels(&r.new).iter().take_while(|l| *l != "attempt_started:build").filter(|l| l.starts_with("check_")).count();
+    assert_eq!(before_attempt, 0, "no check ran before the work: {:?}", labels(&r.new));
+}
+
+#[test]
+fn proof_baseline_prompt_names_unrun_checks() {
+    let h = with(Baseline::Proof);
+    h.checker.script("two", vec![Ok(failing("red")), Ok(passing())]);
+    let spec = mission(vec![work_checked("build", &[], &["one", "two", "three"])]);
+    h.run(&spec);
+    let prompt = &h.worker.requests_for("build")[0].prompt;
+    assert!(prompt.contains("- two: failing now."), "{prompt}");
+    assert!(prompt.contains("Not run before the work: three. They were not run"), "{prompt}");
+    assert!(!prompt.contains("- three: already passing") && !prompt.contains("- three: failing now"), "{prompt}");
+}

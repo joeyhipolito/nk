@@ -34,12 +34,26 @@ fn walled(scene: &Scene) -> ProcessChecker {
     ProcessChecker::new().with_read_wall(ReadWall::new(move |_workdir| Ok(vec![ssh.clone()])))
 }
 
+/// True when a profile can be applied here. Inside a sandbox (a check run under nk's own read wall, say) macOS refuses a second
+/// one, every walled command fails with `sandbox_apply: Operation not permitted`, and a test of what the wall does says nothing.
+fn wall_applies() -> bool {
+    static APPLIES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let applies = *APPLIES.get_or_init(|| probe() == Probe::Applies);
+    if !applies {
+        eprintln!("skipped: a sandbox profile cannot be applied here (already inside a sandbox)");
+    }
+    applies
+}
+
 fn run(checker: &ProcessChecker, check: &CheckSpec, work: &Path) -> CheckResult {
     checker.run(check, work, &CancelToken::new()).unwrap()
 }
 
 #[test]
 fn a_check_behind_the_wall_cannot_read_a_listed_sign_in_and_can_read_the_rest() {
+    if !wall_applies() {
+        return;
+    }
     let scene = scene();
     let read_key = sh("key", &format!("cat {}/.ssh/id_key", scene.home.display()));
     let read_notes = sh("notes", &format!("cat {}/notes.txt", scene.home.display()));
@@ -85,6 +99,9 @@ fn a_wall_that_cannot_be_made_stops_the_check_and_a_wall_that_lists_nothing_chan
 
 #[test]
 fn a_check_that_was_given_a_wall_still_passes_and_fails_by_its_own_exit_and_keeps_its_environment() {
+    if !wall_applies() {
+        return;
+    }
     let scene = scene();
     let checker = walled(&scene);
     assert!(run(&checker, &sh("ok", "test \"$NK_CHECK\" = 1"), &scene.work).passed);
@@ -96,6 +113,9 @@ fn a_check_that_was_given_a_wall_still_passes_and_fails_by_its_own_exit_and_keep
 /// program in `~/.alluka/bin` or a Claude setting, and can still write in its own workspace and in the temp folder.
 #[test]
 fn a_check_behind_the_wall_cannot_write_where_code_runs_later_and_can_write_its_workspace_and_temp() {
+    if !wall_applies() {
+        return;
+    }
     let scene = scene();
     fs::write(scene.home.join(".zshrc"), "export A=1\n").unwrap();
     fs::create_dir_all(scene.home.join(".claude")).unwrap();
@@ -146,3 +166,80 @@ fn a_wall_with_only_write_denials_is_still_a_wall() {
     assert!(run(&neither, &sh("rc", &format!("echo x > {}/.bashrc", scene.home.display())), &scene.work).passed);
 }
 
+
+const NESTED_NOTE_START: &str = "this check started a sandbox of its own (sandbox-exec)";
+
+fn nested_notes(result: &CheckResult) -> usize {
+    result.notes.iter().filter(|(level, text)| *level == nk_core::Level::Warn && text.starts_with(NESTED_NOTE_START)).count()
+}
+
+const NESTED_COMMAND: &str = "/usr/bin/sandbox-exec -p '(version 1)(deny default)(allow process-exec*)(allow file-read*)' /usr/bin/true";
+
+#[test]
+fn nested_sandbox_under_a_wall_fails_and_carries_the_note_once() {
+    let scene = scene();
+    let result = run(&walled(&scene), &sh("nested", NESTED_COMMAND), &scene.work);
+    assert!(!result.passed, "{result:?}");
+    assert_eq!(nested_notes(&result), 1, "{result:?}");
+    assert_eq!(result.notes.last().unwrap().1, "this check started a sandbox of its own (sandbox-exec), which macOS refuses inside nk's read wall. For an Xcode build give it the setting 'OTHER_SWIFT_FLAGS=$(inherited) -disable-sandbox', on the xcodebuild line or, when a script runs xcodebuild, through XCODE_XCCONFIG_FILE naming a file with that line; for swift build add --disable-sandbox.");
+}
+
+#[test]
+fn nested_sandbox_without_a_wall_carries_no_note() {
+    let scene = scene();
+    let result = run(&ProcessChecker::new(), &sh("nested", NESTED_COMMAND), &scene.work);
+    assert_eq!(nested_notes(&result), 0, "{result:?}");
+}
+
+#[test]
+fn nested_sandbox_marker_far_before_the_tail_still_gets_the_note() {
+    if !wall_applies() {
+        return;
+    }
+    let scene = scene();
+    let command = "echo 'sandbox_apply: Operation not permitted'; head -c 30000 /dev/zero | tr '\\0' x; exit 1";
+    let result = run(&walled(&scene), &sh("far", command), &scene.work);
+    assert!(!result.passed && !result.output_tail.contains("sandbox_apply"), "{result:?}");
+    assert_eq!(nested_notes(&result), 1, "{result:?}");
+}
+
+#[test]
+fn nested_sandbox_marker_in_a_passing_check_gets_no_note() {
+    if !wall_applies() {
+        return;
+    }
+    let scene = scene();
+    let result = run(&walled(&scene), &sh("pass", "echo 'sandbox_apply: Operation not permitted'; exit 0"), &scene.work);
+    assert!(result.passed, "{result:?}");
+    assert_eq!(nested_notes(&result), 0, "{result:?}");
+}
+
+/// The marker is found when two reads split it, and when it comes long after other output; not when only a part of it comes.
+#[test]
+fn nested_sandbox_marker_split_across_reads_is_found() {
+    let marker = NESTED_SANDBOX_MARKER.as_bytes();
+    for cut in 1..marker.len() {
+        let mut scan = MarkerScan::default();
+        let mut first = vec![b'x'; 9000];
+        first.extend_from_slice(&marker[..cut]);
+        assert!(!scan.feed(&first), "cut at {cut}");
+        let mut second = marker[cut..].to_vec();
+        second.extend_from_slice(&[b'y'; 30000]);
+        assert!(scan.feed(&second), "cut at {cut}");
+        assert!(scan.feed(b"more"), "once seen it stays seen");
+    }
+    let mut part = MarkerScan::default();
+    assert!(!part.feed(&marker[..marker.len() - 1]) && !part.feed(b"x"));
+    let mut bytewise = MarkerScan::default();
+    let found = marker.iter().map(|b| bytewise.feed(&[*b])).collect::<Vec<_>>();
+    assert!(found[..marker.len() - 1].iter().all(|f| !f) && found[marker.len() - 1]);
+}
+
+/// Only a check that ran under a wall, did not pass, and printed the marker gets the note.
+#[test]
+fn nested_sandbox_note_only_for_a_failed_walled_check_with_the_marker() {
+    assert_eq!(nested_sandbox_note(true, false, true), Some((nk_core::Level::Warn, NESTED_SANDBOX_NOTE.to_string())));
+    for (walled, passed, seen) in [(false, false, true), (true, true, true), (true, false, false), (false, true, true)] {
+        assert_eq!(nested_sandbox_note(walled, passed, seen), None, "{walled} {passed} {seen}");
+    }
+}

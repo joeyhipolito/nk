@@ -6,6 +6,7 @@
 //!   exit code (128 plus the signal when a signal ended it). While it waits it writes a line to
 //!   stderr at the start and one each minute; when room is free at once it writes nothing.
 //! - `nk room status [--json]` prints the slots, the waiters, and the Mac's own signals.
+//! - `nk room usage [--hours N] [--json]` is in `room_usage.rs`.
 
 use crate::commands::{EXIT_FAILED, EXIT_OK, EXIT_USAGE};
 use crate::wiring::stderr_line;
@@ -115,7 +116,7 @@ fn exit_code(status: ExitStatus) -> i32 {
 }
 
 /// What a fault from the room means for the exit code: settings it refused are a usage error.
-fn exit_for(kind: FaultKind) -> i32 {
+pub(crate) fn exit_for(kind: FaultKind) -> i32 {
     match kind {
         FaultKind::Invalid => EXIT_USAGE,
         FaultKind::Cancelled => crate::commands::EXIT_CANCELLED,

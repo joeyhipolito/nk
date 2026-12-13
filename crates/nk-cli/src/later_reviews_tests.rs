@@ -341,3 +341,22 @@ fn with_no_open_finding_runs_and_its_json_are_what_they_always_were() {
     assert_eq!(row_of(&failed).outcome, "cancelled");
 }
 
+
+#[test]
+fn review_rounds_flag_and_env_are_read() {
+    for line in ["run m.md --review-rounds 0", "resume run_1 --review-rounds=0", "eval run cases --review-rounds 0"] {
+        assert_eq!(flags_of(line).review_rounds, Some(0), "{line}");
+    }
+    assert_eq!(flags_of("run m.md").review_rounds, None);
+    let none = SandboxFlags::default().resolve(&env_of(&[])).unwrap();
+    assert_eq!(none.review_rounds, None, "not given leaves the engine's default");
+    let from_env = SandboxFlags::default().resolve(&env_of(&[("NK_REVIEW_ROUNDS", "4")])).unwrap();
+    assert_eq!(from_env.review_rounds, Some(4));
+    let flags = flags_of("run m.md --review-rounds 1");
+    assert_eq!(flags.resolve(&env_of(&[("NK_REVIEW_ROUNDS", "4")])).unwrap().review_rounds, Some(1), "the flag wins");
+    assert!(parse("run m.md --review-rounds 6").unwrap_err().contains("0 to 5"));
+    assert!(parse("run m.md --review-rounds x").unwrap_err().contains("0 to 5"));
+    let fault = SandboxFlags::default().resolve(&env_of(&[("NK_REVIEW_ROUNDS", "6")])).unwrap_err();
+    assert!(fault.message.starts_with("NK_REVIEW_ROUNDS: ") && fault.message.contains("0 to 5"));
+    assert!(parse("doctor --review-rounds 1").unwrap_err().contains("unknown flag --review-rounds"));
+}

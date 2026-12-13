@@ -132,7 +132,7 @@ struct RawSettings {
     /// Environment variable names workers and checks inherit although the rules would drop
     /// them (see `--pass-env`).
     pass_env: Option<Vec<String>>,
-    /// `"off"`, `"record"` or `"require"` (see `--baseline`).
+    /// `"off"`, `"record"`, `"require"` or `"proof"` (see `--baseline`).
     baseline: Option<String>,
     /// `"read-only"` or `"run"`: whether a reviewer may run the project's tests (see `--reviews`).
     reviews: Option<String>,
@@ -789,6 +789,7 @@ pub(crate) fn describe(settings: &Settings, nika_program: &Path) -> Vec<String> 
         Some(nk_engine::Baseline::Off) => "baseline:     off; checks are not run before the work".to_string(),
         Some(nk_engine::Baseline::Record) => "baseline:     record".to_string(),
         Some(nk_engine::Baseline::Require) => "baseline:     require; a phase whose checks all pass before any work fails".to_string(),
+        Some(nk_engine::Baseline::Proof) => "baseline:     proof; the checks before the work stop at the first one that fails".to_string(),
         None => "baseline:     record, unless --baseline or NK_BASELINE says otherwise".to_string(),
     });
     lines.push(match settings.sandbox.reviews {
@@ -1913,7 +1914,7 @@ mod tests {
         let problems = home.load(r#"{"agent": "nk", "sandbox": "maybe", "baseline": "strict", "writable": ["/a", " "], "readable": [""]}"#).unwrap_err();
         let all = problems.join("\n");
         assert!(all.contains("\"sandbox\" must be on or off, not `maybe`"), "{all}");
-        assert!(all.contains("\"baseline\" must be off, record or require, not `strict`"), "{all}");
+        assert!(all.contains("\"baseline\" must be off, record, require or proof, not `strict`"), "{all}");
         assert!(all.contains("\"writable\" has an empty path") && all.contains("\"readable\" has an empty path"), "{all}");
         assert_eq!(problems.len(), 4, "{problems:?}");
         let wrong_type = home.load(r#"{"agent": "nk", "sandbox": true}"#).unwrap_err();

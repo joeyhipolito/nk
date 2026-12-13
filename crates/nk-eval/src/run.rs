@@ -1,11 +1,11 @@
 //! Running a case: one fresh repo per trial, the mission, then the graders.
 
-use crate::case::Case;
+use crate::case::{Case, Expect};
 use crate::evidence::{phase_evidence, read_log};
 use crate::git::git_os;
 use crate::tokens::{Tokens, tokens_of};
 use nk_core::{
-    CancelToken, CheckSpec, Checker, EventKind, Fault, MissionRunner, Outcome, RunId, RunOutcome, RunSummary,
+    CancelToken, CheckSpec, Checker, EventKind, FailReason, Fault, MissionRunner, Outcome, RunId, RunOutcome, RunSummary,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
@@ -58,6 +58,10 @@ pub struct TrialResult {
     /// events hold no token count, never 0.
     #[serde(default)]
     pub tokens: Option<Tokens>,
+    /// Why a trial that ran failed although its graders may have passed: the run did not end the way the case expects.
+    /// `None` when the trial passed or only a grader failed.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// All trials of one case.
@@ -128,12 +132,14 @@ fn run_trial(
                 proved_phases: 0,
                 not_proved_phases: 0,
                 tokens: None,
+                reason: None,
             });
         }
     };
 
     let graders = grade(case, &repo, &summary, checker, cancel);
-    let passed = summary.outcome == RunOutcome::Accepted && graders.iter().all(|g| g.passed);
+    let reason = unmet_expectation(case.expect, &summary.outcome);
+    let passed = reason.is_none() && graders.iter().all(|g| g.passed);
     let events = read_log(&summary.log_path);
     let evidence = phase_evidence(&events);
     let tokens = tokens_of(&events);
@@ -150,7 +156,20 @@ fn run_trial(
         proved_phases: evidence.proved,
         not_proved_phases: evidence.not_proved,
         tokens,
+        reason,
     })
+}
+
+/// Why `outcome` is not what the case expects, or `None` when it is. A review that could not be resolved is matched on the
+/// engine's own failure reason, never on text.
+fn unmet_expectation(expect: Expect, outcome: &RunOutcome) -> Option<String> {
+    match (expect, outcome) {
+        (Expect::Accepted, RunOutcome::Accepted) => None,
+        (Expect::Accepted, other) => Some(format!("the run did not end accepted: {other:?}")),
+        (Expect::ReviewBlocked, RunOutcome::Failed { why: FailReason::ReviewBlocked { .. }, .. }) => None,
+        (Expect::ReviewBlocked, RunOutcome::Accepted) => Some("expected a review to block, but the run was accepted".to_string()),
+        (Expect::ReviewBlocked, other) => Some(format!("expected a review to block, but the run ended {other:?}")),
+    }
 }
 
 /// Runs every grader on a fresh checkout of the run's branch. A grader never stops the
@@ -281,6 +300,55 @@ mod tests {
         assert!(!trial.passed);
         assert_eq!(trial.outcome, Some(failed));
         assert!(trial.graders[0].passed, "graders still run and report on a failed run");
+    }
+
+    fn blocked() -> RunOutcome {
+        RunOutcome::Failed {
+            phase: Some("review".into()),
+            why: nk_core::FailReason::ReviewBlocked { blockers: vec!["missing tests".into()] },
+        }
+    }
+
+    #[test]
+    fn expect_review_blocked_passes_on_blocked_review() {
+        let mut env = Env::new(&[], &[grader_contains("has-ok", "out.txt", "ok")]);
+        env.case.expect = Expect::ReviewBlocked;
+        let runner = FakeRunner::new(vec![Step::ending(&[("out.txt", "ok")], blocked())]);
+        let trial = &run_case(&env.case, &runner, &ShChecker, 1).unwrap().trials[0];
+        assert!(trial.passed, "{trial:?}");
+        assert!(trial.graders[0].passed, "graders ran on the run's branch");
+        assert_eq!(trial.reason, None);
+
+        // A grader that fails still fails the trial.
+        let runner = FakeRunner::new(vec![Step::ending(&[("out.txt", "no")], blocked())]);
+        assert!(!run_case(&env.case, &runner, &ShChecker, 1).unwrap().trials[0].passed);
+    }
+
+    #[test]
+    fn expect_review_blocked_fails_when_accepted() {
+        let mut env = Env::new(&[], &[grader_contains("has-ok", "out.txt", "ok")]);
+        env.case.expect = Expect::ReviewBlocked;
+        let runner = FakeRunner::new(vec![Step::accepted(&[("out.txt", "ok")])]);
+        let trial = &run_case(&env.case, &runner, &ShChecker, 1).unwrap().trials[0];
+        assert!(!trial.passed);
+        assert!(trial.reason.as_deref().unwrap().contains("accepted"), "{trial:?}");
+    }
+
+    #[test]
+    fn expect_review_blocked_fails_on_work_phase_failure() {
+        let mut env = Env::new(&[], &[grader_contains("has-ok", "out.txt", "ok")]);
+        env.case.expect = Expect::ReviewBlocked;
+        for why in [
+            nk_core::FailReason::TimedOut,
+            nk_core::FailReason::ReviewUnreadable,
+            nk_core::FailReason::Cancelled,
+        ] {
+            let ended = RunOutcome::Failed { phase: Some("build".into()), why };
+            let runner = FakeRunner::new(vec![Step::ending(&[("out.txt", "ok")], ended)]);
+            let trial = &run_case(&env.case, &runner, &ShChecker, 1).unwrap().trials[0];
+            assert!(!trial.passed);
+            assert!(trial.reason.is_some(), "{trial:?}");
+        }
     }
 
     #[test]

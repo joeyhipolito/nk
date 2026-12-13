@@ -100,6 +100,24 @@ pub struct PromptInput<'a> {
     /// For a review: the work phases it depends on that were accepted although every one of
     /// their checks already passed before any work was done.
     pub unevidenced: &'a [PhaseId],
+    /// For a review: the text of the repository's `REVIEW.md` as it is in the run's base commit, when there is one. A work
+    /// phase never carries it.
+    pub review_rules: Option<&'a str>,
+}
+
+/// The most characters of `REVIEW.md` a review prompt carries.
+pub(crate) const REVIEW_RULES_CUT: usize = 6000;
+
+/// The section of a review prompt that holds the repository's own review rules; empty when there are none.
+fn review_rules_section(rules: Option<&str>) -> String {
+    let Some(text) = rules.map(str::trim).filter(|t| !t.is_empty()) else {
+        return String::new();
+    };
+    format!(
+        "## This repository's review rules (REVIEW.md)\n\nThese are the project's own rules for what to look hard at. They add to your \
+         objective and do not replace it, and a blocker is still only a real defect.\n\n{}\n\n",
+        cut(text, REVIEW_RULES_CUT)
+    )
 }
 
 /// Cuts `text` to at most `max` characters on a character boundary, marking the cut.
@@ -231,7 +249,7 @@ fn may_run_section() -> &'static str {
 /// end of its output, cut as a failure is cut) or already passing. Empty when there is nothing to
 /// say. When every check already passes, the checks cannot tell the worker when it is done, and
 /// the section says so instead of asking for the passing ones to be kept passing.
-fn baseline_section(baseline: &[BaselineCheck]) -> String {
+fn baseline_section(phase: &PhaseSpec, baseline: &[BaselineCheck]) -> String {
     if baseline.is_empty() {
         return String::new();
     }
@@ -254,6 +272,14 @@ fn baseline_section(baseline: &[BaselineCheck]) -> String {
             let tail = cut(check.output_tail.trim(), FAILURE_CUT);
             out.push_str(&format!("- {}: failing now. Its output ended:\n{tail}\n", check.name));
         }
+    }
+    // A baseline that stopped early (`Baseline::Proof`) has fewer results than the phase has checks.
+    if baseline.len() < phase.checks.len() {
+        let names: Vec<&str> = phase.checks[baseline.len()..].iter().map(|c| c.name.as_str()).collect();
+        out.push_str(&format!(
+            "- Not run before the work: {}. They were not run, so how they stood before the work is unknown.\n",
+            names.join(", ")
+        ));
     }
     out.push('\n');
     out
@@ -438,7 +464,7 @@ fn build_prompt_inner(input: &PromptInput<'_>, access: ReviewAccess, phase_base:
     match phase.kind {
         PhaseKind::Work => {
             out.push_str(&checks_section(phase, input.base_commit, phase_base));
-            out.push_str(&baseline_section(input.baseline));
+            out.push_str(&baseline_section(phase, input.baseline));
         }
         PhaseKind::Review => {
             out.push_str(&unevidenced_section(input.unevidenced, input.base_commit));
@@ -448,6 +474,7 @@ fn build_prompt_inner(input: &PromptInput<'_>, access: ReviewAccess, phase_base:
             // A review of a fix reports in its own words; the first round's words are below, unchanged.
             if let Some(later) = later {
                 out.push_str(&later_report_section(access, input.base_commit, later));
+                out.push_str(&review_rules_section(input.review_rules));
                 out.push_str(&standing_rules(phase, input.workdir, access, cost));
                 return out;
             }
@@ -471,6 +498,7 @@ fn build_prompt_inner(input: &PromptInput<'_>, access: ReviewAccess, phase_base:
                  Use an empty `blockers` list only when you found nothing that must be fixed. \
                  A missing or unreadable verdict fails the phase.\n\n",
             );
+            out.push_str(&review_rules_section(input.review_rules));
         }
     }
     out.push_str(&standing_rules(phase, input.workdir, access, cost));
@@ -646,6 +674,7 @@ mod tests {
             workdir: Path::new("/work/space one"),
             baseline: &[],
             unevidenced: &[],
+            review_rules: None,
         })
     }
 
@@ -772,6 +801,7 @@ mod tests {
             workdir: Path::new("/w"),
             baseline: &baseline,
             unevidenced: &[],
+            review_rules: None,
         });
         let (_, section) = text.split_once("## Where the checks stand now\n\n").expect("a baseline section");
         let section = section.split("## Standing rules").next().unwrap();
@@ -800,6 +830,7 @@ mod tests {
             workdir: Path::new("/w"),
             baseline: &baseline,
             unevidenced: &[],
+            review_rules: None,
         });
         assert!(text.contains("the checks cannot tell you when you are done"), "{text}");
         assert!(text.contains("Follow the objective, and do not stop just because they pass."), "{text}");
@@ -822,6 +853,7 @@ mod tests {
             workdir: Path::new("/w"),
             baseline: &baseline,
             unevidenced: &[],
+            review_rules: None,
         });
         assert!(text.contains("… [cut]"), "long output is cut");
         assert!(text.contains(&"x".repeat(FAILURE_CUT)), "the cut keeps the same length a failure is kept to");
@@ -849,6 +881,7 @@ mod tests {
             workdir: Path::new("/w"),
             baseline: &[],
             unevidenced: &phases,
+            review_rules: None,
         });
         assert!(text.contains("## Work accepted without evidence"), "{text}");
         assert!(text.contains("Every check of `build`, `docs` already passed before any work was done"), "{text}");
@@ -877,6 +910,7 @@ mod tests {
                 workdir: Path::new("/work/space one"),
                 baseline: &[],
                 unevidenced: &[],
+                review_rules: None,
             },
             access,
         )
@@ -963,6 +997,7 @@ mod tests {
                 workdir: Path::new("/work/space one"),
                 baseline: &[],
                 unevidenced: &[],
+                review_rules: None,
             },
             ReviewAccess::ReadOnly,
             "abc123",
@@ -988,11 +1023,186 @@ mod tests {
             workdir: Path::new("/work/space one"),
             baseline: &[],
             unevidenced: &[],
+            review_rules: None,
         });
         assert_eq!(read_only, plain, "build_prompt is the read-only prompt");
 
         let work = phase_of(PhaseKind::Work, one_check());
         assert_eq!(prompt_with(&work, ReviewAccess::ReadOnly), prompt_with(&work, ReviewAccess::MayRun));
         assert!(!prompt_with(&work, ReviewAccess::MayRun).contains("What you may run"));
+    }
+}
+
+#[cfg(test)]
+mod review_md_tests {
+    use super::*;
+    use std::process::Command;
+
+    fn review_phase() -> PhaseSpec {
+        PhaseSpec {
+            id: "review".into(),
+            kind: PhaseKind::Review,
+            objective: "judge the work".into(),
+            persona: None,
+            skills: vec![],
+            depends: vec!["build".into()],
+            runtime: None,
+            tier: None,
+            checks: vec![],
+            max_attempts: None,
+            timeout_secs: None,
+        }
+    }
+
+    fn work_phase() -> PhaseSpec {
+        PhaseSpec { id: "build".into(), kind: PhaseKind::Work, depends: vec![], ..review_phase() }
+    }
+
+    fn input<'a>(phase: &'a PhaseSpec, rules: Option<&'a str>) -> PromptInput<'a> {
+        PromptInput {
+            mission_title: "m",
+            phase,
+            persona: None,
+            earlier: &[],
+            last_failure: None,
+            blockers: &[],
+            base_commit: "abc123",
+            workdir: Path::new("/work/space"),
+            baseline: &[],
+            unevidenced: &[],
+            review_rules: rules,
+        }
+    }
+
+    const HEADING: &str = "## This repository's review rules (REVIEW.md)";
+
+    fn later() -> LaterInput<'static> {
+        LaterInput { sent_back: &[], fix_base: "def456", open_in_work: &[], open_elsewhere: &[], warnings: &[] }
+    }
+
+    #[test]
+    fn review_prompt_carries_review_md_section() {
+        let phase = review_phase();
+        let text = build_prompt(&input(&phase, Some("Look hard at migrations.")));
+        let at = text.find(HEADING).expect("heading");
+        assert!(text.contains("Look hard at migrations."), "{text}");
+        assert!(text.contains("a blocker is still only a real defect"), "{text}");
+        let standing = text.find("## Standing rules").expect("standing rules");
+        assert!(at < standing, "{text}");
+    }
+
+    #[test]
+    fn review_prompt_without_review_md_is_unchanged() {
+        let phase = review_phase();
+        let none = build_prompt(&input(&phase, None));
+        let empty = build_prompt(&input(&phase, Some("  \n")));
+        assert_eq!(none, empty);
+        assert!(!none.contains("REVIEW.md"), "{none}");
+    }
+
+    #[test]
+    fn review_md_is_cut_at_the_cap() {
+        let phase = review_phase();
+        let long = "x".repeat(7000);
+        let text = build_prompt(&input(&phase, Some(&long)));
+        assert!(text.contains(&format!("{}… [cut]", "x".repeat(REVIEW_RULES_CUT))), "no cut mark");
+        assert!(!text.contains(&"x".repeat(REVIEW_RULES_CUT + 1)));
+    }
+
+    #[test]
+    fn later_review_prompt_carries_review_md_section() {
+        let phase = review_phase();
+        let cost = CostSwitches::default();
+        let text = build_later_review_prompt(&input(&phase, Some("Check the schema.")), ReviewAccess::ReadOnly, "abc123", &cost, &later());
+        let at = text.find(HEADING).expect("heading");
+        assert!(text.contains("Check the schema."), "{text}");
+        assert!(at < text.find("## Standing rules").expect("standing rules"), "{text}");
+        let without = build_later_review_prompt(&input(&phase, None), ReviewAccess::ReadOnly, "abc123", &cost, &later());
+        assert!(!without.contains("REVIEW.md"), "{without}");
+    }
+
+    #[test]
+    fn work_prompt_never_carries_review_md() {
+        let phase = work_phase();
+        let text = build_prompt(&input(&phase, Some("Look hard at migrations.")));
+        assert!(!text.contains("REVIEW.md") && !text.contains("Look hard"), "{text}");
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .current_dir(dir)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&status.stderr));
+    }
+
+    #[test]
+    fn review_md_is_read_from_the_base_commit_not_the_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        git(d, &["init", "-q"]);
+        std::fs::write(d.join("REVIEW.md"), "rules A").unwrap();
+        git(d, &["add", "REVIEW.md"]);
+        git(d, &["commit", "-q", "-m", "base"]);
+        let base = crate::head::git(d, &["rev-parse", "HEAD"]).expect("git").1;
+        std::fs::write(d.join("REVIEW.md"), "rules B").unwrap();
+        git(d, &["commit", "-q", "-am", "work"]);
+        std::fs::write(d.join("REVIEW.md"), "rules C").unwrap();
+        assert_eq!(crate::head::review_rules_at(d, &base).as_deref(), Some("rules A"));
+        assert_eq!(crate::head::review_rules_at(d, ""), None);
+    }
+
+    #[test]
+    fn review_md_ignores_replace_refs() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        git(d, &["init", "-q"]);
+        std::fs::write(d.join("REVIEW.md"), "rules A").unwrap();
+        git(d, &["add", "REVIEW.md"]);
+        git(d, &["commit", "-q", "-m", "base"]);
+        let base = crate::head::git(d, &["rev-parse", "HEAD"]).expect("git").1;
+        let blob_a = crate::head::git(d, &["rev-parse", &format!("{base}:REVIEW.md")]).expect("git").1;
+        std::fs::write(d.join("other.txt"), "rules B").unwrap();
+        let blob_b = crate::head::git(d, &["hash-object", "-w", "other.txt"]).expect("git").1;
+        assert_ne!(blob_a, blob_b);
+        git(d, &["replace", &blob_a, &blob_b]);
+        assert_eq!(crate::head::review_rules_at(d, &base).as_deref(), Some("rules A"));
+    }
+
+    #[test]
+    fn review_md_git_failure_gives_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        git(d, &["init", "-q"]);
+        std::fs::write(d.join("REVIEW.md"), "rules A").unwrap();
+        git(d, &["add", "REVIEW.md"]);
+        git(d, &["commit", "-q", "-m", "base"]);
+        // A base commit that does not exist.
+        assert_eq!(crate::head::review_rules_at(d, "0123456789abcdef0123456789abcdef01234567"), None);
+        // A folder that is not a git repository.
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(crate::head::review_rules_at(plain.path(), "abc1234"), None);
+    }
+
+    #[test]
+    fn review_md_binary_or_non_utf8_gives_no_rules() {
+        for bytes in [&[0x89u8, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe][..], &[0xffu8, 0xfe, b'a'][..]] {
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path();
+            git(d, &["init", "-q"]);
+            std::fs::write(d.join("REVIEW.md"), bytes).unwrap();
+            git(d, &["add", "REVIEW.md"]);
+            git(d, &["commit", "-q", "-m", "base"]);
+            let base = crate::head::git(d, &["rev-parse", "HEAD"]).expect("git").1;
+            assert_eq!(crate::head::review_rules_at(d, &base), None);
+        }
     }
 }

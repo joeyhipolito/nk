@@ -224,6 +224,38 @@ fn a_workspace_head_that_does_not_descend_from_the_logs_is_left_alone_with_a_not
 }
 
 #[test]
+fn review_md_after_resume_reads_the_logged_base() {
+    let repo = Repo::new();
+    // The base commit has REVIEW.md "rules A"; the workspace branch has since changed it to "rules B".
+    let base = {
+        std::fs::write(repo.path().join("REVIEW.md"), "rules A").unwrap();
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-q", "-m", "rules"]);
+        git(repo.path(), &["rev-parse", "HEAD"])
+    };
+    let repo = Arc::new(Repo { dir: Arc::try_unwrap(repo).ok().expect("one owner").dir, base: base.clone(), made: AtomicUsize::new(0) });
+    std::fs::write(repo.path().join("REVIEW.md"), "rules B").unwrap();
+    git(repo.path(), &["commit", "-q", "-am", "work changes the rules"]);
+
+    let spec = build_and_review();
+    let dry = harness(None);
+    engine(&dry, Repo::new(), Arc::new(Recording::default()), dry.sink.clone()).run(&spec, &CancelToken::new()).unwrap();
+    let at = dry.seq().iter().position(|s| s == "phase_finished:build").expect("the dry run has the event");
+    let h = harness(Some(at + 1));
+    engine(&h, repo.clone(), Arc::new(Recording::default()), h.sink.clone()).run(&spec, &CancelToken::new()).unwrap_err();
+    assert!(h.worker.requests_for("review").is_empty(), "the first run died before the review");
+
+    let (result, _) = resume(&h, repo, Arc::new(Recording::default()));
+    result.unwrap();
+    let reviews = h.worker.requests_for("review");
+    assert!(!reviews.is_empty(), "the resumed run reviews");
+    for r in reviews {
+        assert!(r.prompt.contains("rules A"), "{}", r.prompt);
+        assert!(!r.prompt.contains("rules B"), "{}", r.prompt);
+    }
+}
+
+#[test]
 fn a_workspace_that_is_not_a_repository_is_not_asked() {
     // The fake workspaces of every other test are plain folders: nothing is read, nothing is noted.
     let (result, new) = {

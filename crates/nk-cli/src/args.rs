@@ -7,7 +7,7 @@ use crate::plan::PlanArgs;
 use crate::prune::PruneArgs;
 use crate::remote::RemoteCheckArgs;
 use crate::room::RoomRunArgs;
-use crate::sandbox::{SandboxFlags, parse_later_reviews, parse_pass_env_name};
+use crate::sandbox::{SandboxFlags, parse_later_reviews, parse_pass_env_name, parse_review_rounds};
 use crate::serve::ServeArgs;
 use crate::effort::EffortArgs;
 use crate::stats::StatsArgs;
@@ -111,6 +111,8 @@ pub(crate) enum Command {
     RoomRun(RoomRunArgs),
     /// `nk room status [--json]`: the room's slots, its waiters and the Mac's signals.
     RoomStatus { json: bool },
+    /// `nk room usage [--hours N] [--json]`: how busy the room's slots were, from its ledger.
+    RoomUsage { hours: u64, json: bool },
     /// `nk remote status`: where the machine for checks on another machine stands.
     RemoteStatus,
     /// `nk remote stop`: stops the machine, now.
@@ -145,16 +147,16 @@ usage:
   nk run <mission.md> [--repo PATH] [--allow-unchecked] [--runtime claude|codex]
          [--budget DOLLARS] [--ask terminal|nika|none] [--nika-channel '#name'] [--no-upload]
          [--sandbox on|off] [--writable FOLDER]... [--readable PATH]... [--hide PATH]...
-         [--pass-env NAME]... [--baseline off|record|require] [--reviews read-only|run]
-         [--later-reviews fix|full]
+         [--pass-env NAME]... [--baseline off|record|require|proof] [--reviews read-only|run]
+         [--later-reviews fix|full] [--review-rounds 0-5]
          [--terse on|off] [--lean-code on|off] [--effort default|low|medium|high]
          [--review-effort default|low|medium|high] [--carry-chars N] [--resume-retry on|off]
          [--quiet] [--verbose]
   nk resume <run> [--runtime claude|codex] [--budget DOLLARS] [--ask terminal|nika|none]
          [--nika-channel '#name'] [--no-upload] [--sandbox on|off] [--writable FOLDER]...
          [--readable PATH]... [--hide PATH]... [--pass-env NAME]...
-         [--baseline off|record|require] [--reviews read-only|run]
-         [--later-reviews fix|full]
+         [--baseline off|record|require|proof] [--reviews read-only|run]
+         [--later-reviews fix|full] [--review-rounds 0-5]
          [--terse on|off] [--lean-code on|off] [--effort default|low|medium|high]
          [--review-effort default|low|medium|high] [--carry-chars N] [--resume-retry on|off]
          [--quiet] [--verbose]
@@ -169,6 +171,7 @@ usage:
   nk effort report [--since DAYS] [--json]
   nk room run [--name TEXT] [--wait-secs N] -- <command> [args...]
   nk room status [--json]
+  nk room usage [--hours N] [--json]
   nk remote status
   nk remote stop
   nk remote check [--repo PATH] [--timeout-secs N] -- <command> [args...]
@@ -178,7 +181,7 @@ usage:
          [--readable PATH]... [--hide PATH]... [--pass-env NAME]... [--json]
   nk prune [--repo PATH] [--dry-run] [--force]
   nk serve [--config FILE] [--sandbox on|off] [--writable FOLDER]... [--readable PATH]...
-         [--hide PATH]... [--pass-env NAME]... [--baseline off|record|require]
+         [--hide PATH]... [--pass-env NAME]... [--baseline off|record|require|proof]
          [--reviews read-only|run]
          [--later-reviews fix|full]
          [--terse on|off] [--lean-code on|off] [--effort default|low|medium|high]
@@ -189,9 +192,9 @@ usage:
   nk answers [--config FILE]
   nk eval run <cases-dir> [--trials N] [--only CASE]... [--budget DOLLARS] [--out report.json]
          [--ask terminal|nika|none] [--sandbox on|off] [--writable FOLDER]... [--readable PATH]...
-         [--hide PATH]... [--pass-env NAME]... [--baseline off|record|require]
+         [--hide PATH]... [--pass-env NAME]... [--baseline off|record|require|proof]
          [--reviews read-only|run]
-         [--later-reviews fix|full]
+         [--later-reviews fix|full] [--review-rounds 0-5]
          [--terse on|off] [--lean-code on|off] [--effort default|low|medium|high]
          [--review-effort default|low|medium|high] [--carry-chars N] [--resume-retry on|off]
          [--quiet]
@@ -234,6 +237,7 @@ background job, an unclosed quote, any backtick, a function definition, an assig
 only for diff status log show ls-files grep rev-parse cat-file and without -c, -C, -x, --exec and the like, awk without system, getline
 or |, rg without --pre, sort without --compress-program; a light check never goes to another machine. nk room status shows the slots, who holds each and for how long, the waiters in order, memory
 pressure, swap in use and free disk, in at most 12 lines (--json has every field); it never waits and never takes a slot.
+nk room usage [--hours N] [--json] reports from ledger.jsonl in the room's folder (one line for every hold that ended): the busy share of the slots, the waits and the top holders over the last N hours (24 by default, 1 to 2160).
 Settings: room.json in the room's folder (~/.alluka/engine/room, or NK_ROOM_DIR): heavy_slots (1), wait_secs (3600),
 min_free_disk_gb (40), light_programs (a list of program names that replaces the light list; an empty list means no check is light); an unknown key or a number out of range is refused with the key named, and then the defaults are not
 used: nk room run exits 2 and a check fails its phase with those words. NK_ROOM=off makes every waiter run at once and take
@@ -304,7 +308,8 @@ the network; its environment is filtered too.
 The baseline: before a work phase's first attempt its checks are run once, to see which already
 pass. --baseline record (the default) writes the results to the log, tells the worker where each
 check stands and warns when a phase is accepted although every check already passed; require
-fails a phase whose checks all passed before any work (no worker is started); off skips the
+fails a phase whose checks all passed before any work (no worker is started); proof is record
+but stops at the first check that fails before the work; off skips the
 run. Variable: NK_BASELINE (a flag wins over it); the nk serve settings file takes \"baseline\".
 Reviews: with --reviews run (the default while the sandbox is on) a reviewer may run the
 project's tests and other commands, confined like a writer. Whatever it leaves behind is thrown
@@ -319,6 +324,8 @@ open findings says so (`accepted with 3 open findings (2 in this run's work, 1 i
 some are in its work it writes followup.md in its folder, a mission for them that nk never runs by itself.
 --later-reviews full is the old loop, every review the same as the first, no open findings, no follow-up. Variable:
 NK_LATER_REVIEWS (a flag wins over it, then the variable, then the nk serve settings file's \"later_reviews\", then fix).
+Review rounds: --review-rounds N (0 to 5, 2 by default) is how many times a review may send work back; with 0 the first
+review that has blockers ends the run at once, with no rework and no second review. Variable: NK_REVIEW_ROUNDS (a flag wins).
 The cost switches (all off, or at the number they always were, unless asked; a run then is exactly as it was before
 they existed): --terse on adds one rule to every worker's standing rules, short plain prose for a person (code,
 commands, paths and test output are never shortened); --lean-code on adds one to a work phase's: the least code that
@@ -451,6 +458,9 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Parsed, String> {
             if matches!(&command, Command::Doctor(doctor) if doctor.sandbox.later_reviews.is_some()) {
                 return Err("nk doctor: unknown flag --later-reviews".to_string());
             }
+            if matches!(&command, Command::Doctor(doctor) if doctor.sandbox.review_rounds.is_some()) {
+                return Err("nk doctor: unknown flag --review-rounds".to_string());
+            }
             command
         }
         "status" => {
@@ -573,6 +583,11 @@ impl Parser {
             if flag == "--later-reviews" {
                 let text = self.value(flag, inline)?;
                 sandbox.later_reviews = Some(parse_later_reviews(&text).map_err(|why| format!("--later-reviews {why}"))?);
+                return Ok(true);
+            }
+            if flag == "--review-rounds" {
+                let text = self.value(flag, inline)?;
+                sandbox.review_rounds = Some(parse_review_rounds(&text).map_err(|why| format!("--review-rounds {why}"))?);
                 return Ok(true);
             }
             if self.sandbox_flag(sandbox, flag, &inline)? {
@@ -1263,7 +1278,7 @@ mod tests {
             "\"hide\"",
             "NK_PASS_ENV",
             "\"pass_env\"",
-            "--baseline off|record|require",
+            "--baseline off|record|require|proof",
             "NK_BASELINE",
             "--reviews read-only|run",
             "NK_REVIEWS",

@@ -193,6 +193,7 @@ fn a_first_review_has_todays_prompt_under_fix_and_under_full_and_its_line_holds_
             workdir: &h.workspaces.path,
             baseline: &[],
             unevidenced: &[],
+            review_rules: None,
         };
         assert_eq!(prompt, build_prompt_with_costs(&input, ReviewAccess::ReadOnly, "base123", &CostSwitches::default()), "{mode:?}");
         // (Each harness has a folder of its own, and the prompt names it.)

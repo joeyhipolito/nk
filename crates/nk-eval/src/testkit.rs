@@ -79,6 +79,7 @@ impl Env {
             repo: RepoSource::Folder(src),
             graders: graders.to_vec(),
             trials: 1,
+            expect: Default::default(),
         };
         Self { root, case }
     }
@@ -267,6 +268,7 @@ pub fn trial(n: u32, passed: bool, duration_ms: u64, cost_usd: Option<f64>, atte
         proved_phases: 0,
         not_proved_phases: 0,
         tokens: None,
+        reason: None,
     }
 }
 
