@@ -16,6 +16,20 @@ gate() { (cd "$1" && shift && bash "$GATE" "$@"); }
 stop() { # project [session]
   printf '{"session_id":"%s","cwd":"%s","hook_event_name":"Stop"}' "${2:-s1}" "$1" | bash "$STOP"
 }
+stop_t() { # project transcript [session]: a stop whose hook input names a transcript
+  python3 -c 'import json,sys; print(json.dumps({"session_id": sys.argv[1], "cwd": sys.argv[2], "transcript_path": sys.argv[3], "hook_event_name": "Stop"}))' \
+    "${3:-s1}" "$1" "$2" | bash "$STOP"
+}
+# transcript entries, one JSON line each, as Claude Code writes them
+tr_prompt()  { python3 -c 'import json,sys; print(json.dumps({"type":"user","uuid":sys.argv[1],"message":{"role":"user","content":sys.argv[2]}}))' "$1" "$2"; }
+tr_command() { # uuid name: the user's /nk:<name>, then its expanded prompt (meta) and the reply
+  tr_prompt "$1" "$(printf '<command-message>nk:%s</command-message>\n<command-name>/nk:%s</command-name>\n<command-args></command-args>' "$2" "$2")"
+  python3 -c 'import json,sys; print(json.dumps({"type":"user","uuid":sys.argv[1]+"m","isMeta":True,"message":{"role":"user","content":[{"type":"text","text":"Show the output above as it is."}]}}))' "$1"
+  python3 -c 'import json,sys; print(json.dumps({"type":"assistant","uuid":sys.argv[1]+"a","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}))' "$1"
+}
+tr_tool() { # uuid text: a tool result the agent's own command produced
+  python3 -c 'import json,sys; print(json.dumps({"type":"user","uuid":sys.argv[1],"toolUseResult":{"stdout":sys.argv[2]},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t"+sys.argv[1],"content":sys.argv[2]}]}}))' "$1" "$2"
+}
 jget() { python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); v=d.get(sys.argv[1],""); print(v)' "$1"; }
 statedir() { python3 -c 'import hashlib,sys,os; print(hashlib.sha256(os.path.realpath(sys.argv[1]).encode()).hexdigest()[:16])' "$1"; }
 reset() { rm -rf "$NK_GATE_STATE"; rm -f "$P"/flag; }
@@ -328,12 +342,81 @@ no_temp_left() {
   left=$(ls -A "$T" | grep nk-gate)
   [ -z "$left" ] && ok no_temp_left || fail no_temp_left "left: $left"
 }
+command_turn_not_refused() {
+  gate "$P" check test -f flag >/dev/null
+  local d tr o r1 t1 r2 t2 b; d="$NK_GATE_STATE/$(statedir "$P")"; tr="$ROOT/tr-cmd.jsonl"
+  { tr_prompt u1 "fix the bug"; tr_command u2 check; } > "$tr"
+  r1=$(cat "$d/refusals-s1" 2>/dev/null); t1=$(cat "$d/tally.tsv")
+  o=$(stop_t "$P" "$tr"); r2=$(cat "$d/refusals-s1" 2>/dev/null); t2=$(cat "$d/tally.tsv")
+  b=$(stop_t "$P" "$tr")
+  [ -z "$o" ] && [ "$r1" = "$r2" ] && [ "$t1" = "$t2" ] && [ "$(jget decision <<<"$b")" = block ] \
+    && ok command_turn_not_refused || fail command_turn_not_refused "first=$o refusals=$r1/$r2 second=$b"
+}
+tally_turn_not_refused() {
+  gate "$P" check test -f flag >/dev/null
+  gate "$P" tally >/dev/null
+  local d tr o r1 t1 r2 t2 b; d="$NK_GATE_STATE/$(statedir "$P")"; tr="$ROOT/tr-tally.jsonl"
+  { tr_prompt u1 "fix the bug"; tr_command u2 tally; } > "$tr"
+  r1=$(cat "$d/refusals-s1" 2>/dev/null); t1=$(cat "$d/tally.tsv")
+  o=$(stop_t "$P" "$tr"); r2=$(cat "$d/refusals-s1" 2>/dev/null); t2=$(cat "$d/tally.tsv")
+  b=$(stop_t "$P" "$tr")
+  [ -z "$o" ] && [ "$r1" = "$r2" ] && [ "$t1" = "$t2" ] && [ "$(jget decision <<<"$b")" = block ] \
+    && ok tally_turn_not_refused || fail tally_turn_not_refused "first=$o refusals=$r1/$r2 second=$b"
+}
+old_marker_ignored() { # a pass-next marker an earlier build left lets nothing through and goes
+  gate "$P" check test -f flag >/dev/null
+  local d m o; d="$NK_GATE_STATE/$(statedir "$P")"
+  m=$(mktemp "$d/pass-next-$(( $(date +%s) - 601 )).XXXXXX")
+  touch -t "$(python3 -c 'import time; print(time.strftime("%Y%m%d%H%M.%S", time.localtime(time.time() - 601)))')" "$m"
+  o=$(stop "$P")
+  [ "$(jget decision <<<"$o")" = block ] && [ ! -e "$m" ] && ok old_marker_ignored || fail old_marker_ignored "out=$o marker_left=$([ -e "$m" ] && echo yes)"
+}
+agent_command_still_refused() { # the agent runs gate.sh tally and check itself, then stops
+  gate "$P" check test -f flag >/dev/null
+  gate "$P" tally >/dev/null; gate "$P" check >/dev/null
+  local tr o1 o2; tr="$ROOT/tr-agent.jsonl"
+  { tr_prompt u1 "fix the bug"; tr_tool u2 "This week your agent stopped 0 times."
+    tr_tool u3 '<command-message>nk:tally</command-message><command-name>/nk:tally</command-name>'; } > "$tr"
+  o1=$(stop_t "$P" "$tr"); o2=$(stop "$P")
+  [ "$(jget decision <<<"$o1")" = block ] && [ "$(jget decision <<<"$o2")" = block ] \
+    && ok agent_command_still_refused || fail agent_command_still_refused "with transcript=$o1 without=$o2"
+}
+other_session_command_still_refused() { # session B's /nk:tally does not let session A stop
+  gate "$P" check test -f flag >/dev/null
+  local ta tb a b; ta="$ROOT/tr-a.jsonl"; tb="$ROOT/tr-b.jsonl"
+  tr_prompt u1 "fix the bug" > "$ta"
+  { tr_prompt v1 "hello"; tr_command v2 tally; } > "$tb"
+  a=$(stop_t "$P" "$ta" sA); b=$(stop_t "$P" "$tb" sB)
+  [ "$(jget decision <<<"$a")" = block ] && [ -z "$b" ] \
+    && ok other_session_command_still_refused || fail other_session_command_still_refused "A=$a B=$b"
+}
+skill_command_still_refused() { # the agent starts /nk:tally through its Skill tool, then stops
+  gate "$P" check test -f flag >/dev/null
+  local tr o; tr="$ROOT/tr-skill.jsonl"
+  { tr_prompt u1 "fix the bug"
+    python3 -c 'import json; print(json.dumps({"type":"user","uuid":"u2","sourceToolUseID":"toolu_1","message":{"role":"user","content":"<command-message>nk:tally</command-message>\n<command-name>/nk:tally</command-name>"}}))'
+    python3 -c 'import json; print(json.dumps({"type":"user","uuid":"u3","sourceToolUseID":"toolu_1","message":{"role":"user","content":[{"type":"text","text":"<command-message>nk:tally</command-message>\n<command-name>/nk:tally</command-name>"}]}}))'
+  } > "$tr"
+  o=$(stop_t "$P" "$tr")
+  local fm=1 f; for f in "$HERE"/../commands/*.md; do grep -qx 'disable-model-invocation: true' "$f" || fm=0; done
+  [ "$(jget decision <<<"$o")" = block ] && [ "$fm" = 1 ] \
+    && ok skill_command_still_refused || fail skill_command_still_refused "out=$o commands_model_invocable=$((1-fm))"
+}
+next_prompt_runs_check() { # after the command turn, a new prompt's stop runs the check
+  gate "$P" check test -f flag >/dev/null
+  local tr o1 o2; tr="$ROOT/tr-next.jsonl"
+  tr_command u1 off > "$tr"; o1=$(stop_t "$P" "$tr")
+  tr_prompt u2 "now do the work" >> "$tr"; o2=$(stop_t "$P" "$tr")
+  [ -z "$o1" ] && [ "$(jget decision <<<"$o2")" = block ] \
+    && ok next_prompt_runs_check || fail next_prompt_runs_check "command=$o1 next=$o2"
+}
 
 for n in no_check_allows set_red_first set_warns_when_green failing_check_blocks block_reason_has_output \
   block_json_escapes gives_up_after_limit passing_check_allows timeout_blocks tally_counts off_removes_check separate_projects stdin_check_keeps_shell_syntax rearms_after_give_up \
   rearms_after_give_up_stop refusals_per_session timeout_kills_grandchild reason_capped refusal_write_fails_allows receipts_unique timeout_clamped hook_killed_kills_group tally_one_line project_from_git \
   check_exits_124_is_red set_slow_branch sigterm_early_kills_group check_gets_signals home_repo_not_project max_bounds tally_singular \
-  missing_project_allows testing_switch_needs_flag no_temp_left; do
+  missing_project_allows testing_switch_needs_flag no_temp_left command_turn_not_refused tally_turn_not_refused old_marker_ignored \
+  agent_command_still_refused other_session_command_still_refused next_prompt_runs_check skill_command_still_refused; do
   t "$n"
 done
 rm -rf "$ROOT"

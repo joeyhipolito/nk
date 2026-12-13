@@ -17,6 +17,8 @@ It is nk's rule in its smallest form: one check, one session. You give it a comm
 - `/nk:tally` shows the last 7 days: how often the agent stopped, how often the check still failed, how often the gate gave up.
 - `/nk:off` removes the check.
 
+The turn of a /nk command is never refused: the first stop of a turn you started with /nk:check, /nk:tally or /nk:off goes through without running the check (the hook reads this from the session's transcript, so a command the agent runs itself, by its shell or its Skill tool, does not count; the three commands cannot be started by the model).
+
 After `NK_GATE_MAX` refusals in one session the gate gives up and lets the agent stop, so a broken check cannot trap a session.
 
 The refusal count is per session. It resets when the check passes, when the gate gives up, and when a new check is set.

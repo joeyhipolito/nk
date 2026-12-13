@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Set the check the agent must pass before it may stop (no argument shows it)
 argument-hint: <command>
 allowed-tools: Bash(bash:*)

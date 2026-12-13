@@ -158,6 +158,99 @@ gate_check_limit() { # seconds for the first run in /nk:check, 1..100; NK_GATE_C
   printf '%s\n' "$l"
 }
 
+# gate_command_turn <dir> <session> <transcript>: true when the turn that is
+# ending was started by the user's own /nk:check, /nk:tally or /nk:off, read
+# from the hook's transcript (the latest user entry that is not a tool result,
+# a meta entry or a side chain). Each such entry lets one stop through, once:
+# its id is kept in <dir>/passed-<session> (written with mktemp, then renamed),
+# so a second stop in that turn runs the check. Nothing the agent runs can
+# start a command turn (entries a tool made, such as the Skill tool's, carry
+# sourceToolUseID and are skipped); another session's command is in its own transcript.
+gate_command_turn() {
+  [ -n "$3" ] && [ -f "$3" ] || return 1
+  python3 - "$1" "$2" "$3" <<'PY' 2>/dev/null
+import hashlib, json, os, re, sys, tempfile
+d, sid, path = sys.argv[1:4]
+CMD = re.compile(r"<command-name>\s*/?nk:(check|tally|off)\s*</command-name>")
+START = re.compile(r"\s*<command-(message|name)>")
+
+def lines_backwards(f, block=65536):
+    f.seek(0, os.SEEK_END)
+    pos, rest = f.tell(), b""
+    while pos > 0:
+        n = min(block, pos); pos -= n
+        f.seek(pos); buf = f.read(n) + rest
+        parts = buf.split(b"\n")
+        rest = parts.pop(0)
+        for line in reversed(parts):
+            yield line
+    yield rest
+
+def texts(content):
+    if isinstance(content, str):
+        return [content], False
+    out, tool = [], False
+    for b in content if isinstance(content, list) else []:
+        if isinstance(b, dict):
+            if b.get("type") == "tool_result":
+                tool = True
+            elif b.get("type") == "text" and isinstance(b.get("text"), str):
+                out.append(b["text"])
+    return out, tool
+
+def latest_user(f):
+    for raw in lines_backwards(f):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            e = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("type") != "user":
+            continue
+        if e.get("isMeta") or e.get("isSidechain") or "toolUseResult" in e:
+            continue
+        if e.get("sourceToolUseID") or e.get("sourceToolAssistantUUID"):
+            continue  # made by the agent's own tool call (the Skill tool), not typed
+        msg = e.get("message") or {}
+        ts, tool = texts(msg.get("content") if isinstance(msg, dict) else None)
+        if tool:
+            continue
+        return e, raw, ts
+    return None, None, []
+
+with open(path, "rb") as f:
+    e, raw, ts = latest_user(f)
+if e is None or not any(START.match(t) and CMD.search(t) for t in ts):
+    sys.exit(1)
+key = str(e.get("uuid") or hashlib.sha256(raw).hexdigest())
+mark = os.path.join(d, "passed-" + sid)
+try:
+    with open(mark) as m:
+        if m.read().strip() == key:
+            sys.exit(1)  # this command's turn already had its one stop
+except OSError:
+    pass
+fd, tmp = tempfile.mkstemp(prefix=".passed.", dir=d)
+try:
+    with os.fdopen(fd, "w") as m:
+        m.write(key + "\n")
+    os.replace(tmp, mark)
+except OSError:
+    try: os.unlink(tmp)
+    except OSError: pass
+    sys.exit(1)  # without the record it could pass again: run the check
+sys.exit(0)
+PY
+}
+
+# gate_drop_markers <dir>: removes pass-next-* markers an earlier build left in
+# the state folder. They let nothing through any more.
+gate_drop_markers() {
+  find "$1" -maxdepth 1 -name 'pass-next-*' -type f -exec rm -f -- {} + 2>/dev/null || true
+}
+
 gate_enterable() { [ -d "$1" ] && (cd -- "$1") 2>/dev/null; } # $1 = project folder
 
 gate_max() { # refusals before giving up: whole numbers 1 to 99, else 3

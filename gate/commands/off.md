@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Remove the check so the agent may stop freely
 allowed-tools: Bash(bash:*)
 ---

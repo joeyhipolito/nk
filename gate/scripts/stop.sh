@@ -11,6 +11,9 @@ input=$(cat)
 sid=$(python3 -c 'import json,sys
 try: print(json.loads(sys.argv[1]).get("session_id") or "unknown")
 except Exception: print("unknown")' "$input" 2>/dev/null)
+transcript=$(python3 -c 'import json,sys
+try: print(json.loads(sys.argv[1]).get("transcript_path") or "")
+except Exception: print("")' "$input" 2>/dev/null)
 cwd=$(python3 -c 'import json,sys
 try: print(json.loads(sys.argv[1]).get("cwd") or "")
 except Exception: print("")' "$input" 2>/dev/null)
@@ -19,7 +22,12 @@ sid="${sid//[^A-Za-z0-9_.-]/_}"
 project=$(gate_project "$cwd") || exit 0
 gate_enterable "$project" || exit 0 # a missing project folder: nothing to check, no block
 dir=$(gate_dir "$project") || exit 0
+gate_drop_markers "$dir"
 [ -s "$dir/check" ] || exit 0
+# The stop that ends the turn of the user's /nk:check, /nk:tally or /nk:off
+# goes through once, without running the check, counting a refusal or writing
+# a tally event. The transcript decides, not a file the agent could make.
+if gate_command_turn "$dir" "$sid" "$transcript"; then exit 0; fi
 cmd=$(cat "$dir/check")
 max=$(gate_max)
 rfile="$dir/refusals-$sid"

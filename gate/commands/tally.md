@@ -1,4 +1,5 @@
 ---
+disable-model-invocation: true
 description: Show how often the agent stopped and how often the check still failed
 allowed-tools: Bash(bash:*)
 ---
